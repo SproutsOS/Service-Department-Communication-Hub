@@ -5,6 +5,7 @@ export interface DailySalesRecord {
   techHours: number; // Flagged / billed technician hours
   laborSales: number;
   partsSales: number;
+  isClosedHoliday?: boolean; // Shop closed / paid holiday — excluded from daily averages & efficiency distortion
   notes?: string;
   updatedAt?: string;
 }
@@ -23,6 +24,7 @@ export interface DailySalesTotals {
   hoursPerRO: number; // flagHours / roCount
   laborPct: number;
   partsPct: number;
+  isClosedHoliday: boolean;
 }
 
 export interface WedTueWeekSalesSummary {
@@ -30,7 +32,8 @@ export interface WedTueWeekSalesSummary {
   weekStartDate: string;
   weekEndingDate: string;
   weekLabel: string;
-  daysCount: number;
+  daysCount: number; // Open shop days (excludes Closed / Holiday days)
+  closedDaysCount: number;
   totalROCount: number;
   totalActualHours: number;
   totalTechHours: number; // Total Flag hours
@@ -54,7 +57,8 @@ export interface MonthlySalesSummary {
   monthLabel: string;
   year: number;
   month: number;
-  daysCount: number;
+  daysCount: number; // Open shop days (excludes Closed / Holiday days)
+  closedDaysCount: number;
   totalROCount: number;
   totalActualHours: number;
   totalTechHours: number; // Total Flag hours

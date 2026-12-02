@@ -5,8 +5,9 @@ export interface EmployeeProfitabilityRow {
   name: string;
   role: string;
   payType: EmployeePayType;
-  actualHours: number; // Clocked attendance hours (e.g., 40.0)
+  actualHours: number; // Clocked attendance hours worked in shop (e.g., 32.0 or 40.0)
   flaggedHours: number; // Flat-rate / billable hours produced (e.g., 52.5)
+  holidayPtoHours?: number; // Paid Holiday / PTO / Vacation hours (paid straight time, excluded from Efficiency % & OT)
   payRate: number; // $/hr for Hourly/Flat-rate, or Weekly Fixed $ for Salary, or Base $/hr for HOURLY_PLUS_FLAG
   flagRate?: number; // Optional $/flag hr bonus rate when payType is HOURLY_PLUS_FLAG
   laborSales: number; // Direct user input: Labor Sales in dollars (e.g. 5200.00)
@@ -22,8 +23,10 @@ export interface EmployeeProfitabilityRow {
 }
 
 export interface ComputedEmployeeRow extends EmployeeProfitabilityRow {
-  efficiencyPct: number; // (flaggedHours / actualHours) * 100
-  totalPay: number; // Calculated payroll cost
+  holidayPtoHours: number; // Normalized non-negative Holiday / PTO hours
+  holidayPtoPay: number; // Straight-time holiday/PTO pay (0 for Salary since weekly salary covers paid holidays)
+  efficiencyPct: number; // (flaggedHours / actualHours) * 100 — Holiday/PTO hours are excluded
+  totalPay: number; // Calculated payroll cost including holidayPtoPay
   laborRevenue: number; // Same as laborSales
   totalRevenue: number; // Labor sales + parts sales
   grossProfit: number; // User entered gross profit (or auto-calc if blank)
@@ -58,6 +61,8 @@ export interface WeekSummaryTotals {
   employeeCount: number;
   totalActualHours: number;
   totalFlaggedHours: number;
+  totalHolidayPtoHours: number;
+  totalHolidayPtoPay: number;
   overallEfficiencyPct: number;
   totalPayroll: number;
   totalRevenue: number;
@@ -75,6 +80,8 @@ export interface RunningTotalsAccumulator {
   totalWeeksCount: number;
   totalActualHours: number;
   totalFlaggedHours: number;
+  totalHolidayPtoHours: number;
+  totalHolidayPtoPay: number;
   cumulativeEfficiencyPct: number;
   totalPayroll: number;
   totalRevenue: number;

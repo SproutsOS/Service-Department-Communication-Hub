@@ -17,6 +17,7 @@ export function computeEmployeeRow(
 ): ComputedEmployeeRow {
   const actualHours = Number(row.actualHours) || 0;
   const flaggedHours = Number(row.flaggedHours) || 0;
+  const holidayPtoHours = Math.max(0, Number(row.holidayPtoHours) || 0);
   const payRate = Number(row.payRate) || 0;
   const overtimeMult = Number(row.overtimeMultiplier ?? 1.5) || 1.5;
   const partsSales = Number(row.partsSales) || 0;
@@ -29,26 +30,28 @@ export function computeEmployeeRow(
     defaultBurdenPct = arg2 <= 50 ? arg2 : 10;
   }
 
-  // 1. Efficiency Percentage = (Flagged Hours / Actual Hours) * 100
+  // 1. Efficiency Percentage = (Flagged Hours / Actual Worked Hours) * 100
+  //    Paid Holiday / PTO hours are strictly excluded so holidays never hurt Shop Efficiency.
   const efficiencyPct = actualHours > 0 ? (flaggedHours / actualHours) * 100 : 0;
 
-  // 2. Total Pay calculation depending on pay type:
-  // - FLAT_RATE: Flagged Hours * Pay Rate
-  // - HOURLY: Actual Hours * Pay Rate (with 1.5x OT after 40 hrs if overtimeMult > 1)
-  // - SALARY: Fixed Pay Rate per week
-  let totalPay = 0;
+  // 2. Worked Pay + Straight-Time Holiday/PTO Pay (never triggers 1.5x overtime):
+  // - FLAT_RATE: (Flagged Hours * Pay Rate) + (Holiday/PTO Hours * Pay Rate)
+  // - HOURLY: (Actual Worked Hours * Pay Rate w/ OT > 40 worked hrs) + (Holiday/PTO Hours * Pay Rate)
+  // - HOURLY_PLUS_FLAG: (Actual Worked Hours * Base Rate w/ OT > 40) + (Flagged Hours * Flag Rate) + (Holiday/PTO Hours * Base Rate)
+  // - SALARY: Fixed Pay Rate per week (weekly salary already includes paid holidays/PTO)
+  let workedPay = 0;
   if (row.payType === 'FLAT_RATE') {
-    totalPay = flaggedHours * payRate;
+    workedPay = flaggedHours * payRate;
   } else if (row.payType === 'HOURLY') {
     if (actualHours <= 40 || overtimeMult <= 1.0) {
-      totalPay = actualHours * payRate;
+      workedPay = actualHours * payRate;
     } else {
       const regularHours = 40;
       const otHours = actualHours - 40;
-      totalPay = (regularHours * payRate) + (otHours * payRate * overtimeMult);
+      workedPay = (regularHours * payRate) + (otHours * payRate * overtimeMult);
     }
   } else if (row.payType === 'SALARY') {
-    totalPay = payRate;
+    workedPay = payRate;
   } else if (row.payType === 'HOURLY_PLUS_FLAG') {
     // Hourly attendance pay + Flag production bonus pay
     let hourlyBasePay = 0;
@@ -61,8 +64,11 @@ export function computeEmployeeRow(
     }
     const flagRate = Number(row.flagRate) || 0;
     const flagPay = flaggedHours * flagRate;
-    totalPay = hourlyBasePay + flagPay;
+    workedPay = hourlyBasePay + flagPay;
   }
+
+  const holidayPtoPay = row.payType === 'SALARY' ? 0 : holidayPtoHours * payRate;
+  const totalPay = workedPay + holidayPtoPay;
 
   // 3. Labor Sales: Direct user input (with fallback if opening older saved data)
   let laborSales = Number(row.laborSales);
@@ -105,6 +111,8 @@ export function computeEmployeeRow(
     ...row,
     actualHours,
     flaggedHours,
+    holidayPtoHours,
+    holidayPtoPay,
     payRate,
     laborSales,
     grossProfit,
@@ -132,6 +140,8 @@ export function computeWeekSummary(week: ProfitabilityWeek): WeekSummaryTotals {
 
   let totalActualHours = 0;
   let totalFlaggedHours = 0;
+  let totalHolidayPtoHours = 0;
+  let totalHolidayPtoPay = 0;
   let totalPayroll = 0;
   let totalRevenue = 0;
   let totalGrossProfit = 0;
@@ -141,6 +151,8 @@ export function computeWeekSummary(week: ProfitabilityWeek): WeekSummaryTotals {
   computedRows.forEach(r => {
     totalActualHours += r.actualHours;
     totalFlaggedHours += r.flaggedHours;
+    totalHolidayPtoHours += r.holidayPtoHours;
+    totalHolidayPtoPay += r.holidayPtoPay;
     totalPayroll += r.totalPay;
     totalRevenue += r.totalRevenue;
     totalGrossProfit += r.grossProfit;
@@ -180,6 +192,8 @@ export function computeWeekSummary(week: ProfitabilityWeek): WeekSummaryTotals {
     employeeCount: computedRows.length,
     totalActualHours,
     totalFlaggedHours,
+    totalHolidayPtoHours,
+    totalHolidayPtoPay,
     overallEfficiencyPct,
     totalPayroll,
     totalRevenue,
@@ -202,6 +216,8 @@ export function computeRunningTotals(weeks: ProfitabilityWeek[]): RunningTotalsA
 
   let totalActualHours = 0;
   let totalFlaggedHours = 0;
+  let totalHolidayPtoHours = 0;
+  let totalHolidayPtoPay = 0;
   let totalPayroll = 0;
   let totalRevenue = 0;
   let totalGrossProfit = 0;
@@ -211,6 +227,8 @@ export function computeRunningTotals(weeks: ProfitabilityWeek[]): RunningTotalsA
   summaries.forEach(s => {
     totalActualHours += s.totalActualHours;
     totalFlaggedHours += s.totalFlaggedHours;
+    totalHolidayPtoHours += s.totalHolidayPtoHours;
+    totalHolidayPtoPay += s.totalHolidayPtoPay;
     totalPayroll += s.totalPayroll;
     totalRevenue += s.totalRevenue;
     totalGrossProfit += s.totalGrossProfit;
@@ -239,6 +257,8 @@ export function computeRunningTotals(weeks: ProfitabilityWeek[]): RunningTotalsA
     totalWeeksCount,
     totalActualHours,
     totalFlaggedHours,
+    totalHolidayPtoHours,
+    totalHolidayPtoPay,
     cumulativeEfficiencyPct,
     totalPayroll,
     totalRevenue,
@@ -260,6 +280,8 @@ export interface EmployeeCumulativeRecord {
   weeksAppeared: number;
   totalActualHours: number;
   totalFlaggedHours: number;
+  totalHolidayPtoHours: number;
+  totalHolidayPtoPay: number;
   avgEfficiencyPct: number;
   totalPay: number;
   totalRevenue: number;
@@ -280,6 +302,8 @@ export function computeEmployeeRunningTotals(weeks: ProfitabilityWeek[]): Employ
     weeksAppeared: number;
     actualHours: number;
     flaggedHours: number;
+    holidayPtoHours: number;
+    holidayPtoPay: number;
     totalPay: number;
     totalRevenue: number;
     totalGrossProfit: number;
@@ -297,6 +321,8 @@ export function computeEmployeeRunningTotals(weeks: ProfitabilityWeek[]): Employ
         existing.weeksAppeared += 1;
         existing.actualHours += computed.actualHours;
         existing.flaggedHours += computed.flaggedHours;
+        existing.holidayPtoHours += computed.holidayPtoHours;
+        existing.holidayPtoPay += computed.holidayPtoPay;
         existing.totalPay += computed.totalPay;
         existing.totalRevenue += computed.totalRevenue;
         existing.totalGrossProfit += computed.grossProfit;
@@ -309,6 +335,8 @@ export function computeEmployeeRunningTotals(weeks: ProfitabilityWeek[]): Employ
           weeksAppeared: 1,
           actualHours: computed.actualHours,
           flaggedHours: computed.flaggedHours,
+          holidayPtoHours: computed.holidayPtoHours,
+          holidayPtoPay: computed.holidayPtoPay,
           totalPay: computed.totalPay,
           totalRevenue: computed.totalRevenue,
           totalGrossProfit: computed.grossProfit,
@@ -331,6 +359,8 @@ export function computeEmployeeRunningTotals(weeks: ProfitabilityWeek[]): Employ
       weeksAppeared: item.weeksAppeared,
       totalActualHours: item.actualHours,
       totalFlaggedHours: item.flaggedHours,
+      totalHolidayPtoHours: item.holidayPtoHours,
+      totalHolidayPtoPay: item.holidayPtoPay,
       avgEfficiencyPct,
       totalPay: item.totalPay,
       totalRevenue: item.totalRevenue,
@@ -356,8 +386,10 @@ export function exportWeekToCSV(week: ProfitabilityWeek): string {
     'Pay Type',
     'Actual Clock Hours',
     'Flagged / Billed Hours',
+    'Holiday / PTO Hours',
     'Efficiency %',
     'Rate of Pay ($)',
+    'Holiday / PTO Pay ($)',
     'Total Pay ($)',
     'Labor Sales ($)',
     'Effective Labor Rate ($/Billed Hr)',
@@ -384,8 +416,10 @@ export function exportWeekToCSV(week: ProfitabilityWeek): string {
       payTypeStr,
       r.actualHours.toFixed(1),
       r.flaggedHours.toFixed(1),
+      r.holidayPtoHours.toFixed(1),
       `${r.efficiencyPct.toFixed(1)}%`,
       rateStr,
+      `$${r.holidayPtoPay.toFixed(2)}`,
       `$${r.totalPay.toFixed(2)}`,
       `$${r.laborSales.toFixed(2)}`,
       `$${r.effectiveLaborRate.toFixed(2)}/hr`,
@@ -403,10 +437,13 @@ export function exportWeekToCSV(week: ProfitabilityWeek): string {
     `"${computedRows.length} Employees"`,
     `"${summary.totalActualHours.toFixed(1)}"`,
     `"${summary.totalFlaggedHours.toFixed(1)}"`,
+    `"${summary.totalHolidayPtoHours.toFixed(1)}"`,
     `"${summary.overallEfficiencyPct.toFixed(1)}%"`,
     '""',
+    `"$${summary.totalHolidayPtoPay.toFixed(2)}"`,
     `"$${summary.totalPayroll.toFixed(2)}"`,
     `"$${summary.totalRevenue.toFixed(2)}"`,
+    `"$${summary.avgEffectiveLaborRate.toFixed(2)}/hr"`,
     `"$${summary.totalGrossProfit.toFixed(2)}"`,
     `"${summary.overallGrossProfitPct.toFixed(1)}%"`,
     '""',
@@ -587,6 +624,7 @@ export function ensureMasterRosterOnAllWeeks(weeksList: ProfitabilityWeek[]): Pr
           payType: m.payType || 'FLAT_RATE',
           actualHours: 0,
           flaggedHours: 0,
+          holidayPtoHours: 0,
           payRate: Number(m.payRate) || 30.0,
           ...(m.flagRate !== undefined ? { flagRate: Number(m.flagRate) || 0 } : {}),
           overtimeMultiplier: Number(m.overtimeMultiplier) || 1.5,
@@ -626,6 +664,7 @@ export function rolloverRosterToNewWeek(
     payType: r.payType || 'FLAT_RATE',
     actualHours: 0,
     flaggedHours: 0,
+    holidayPtoHours: 0,
     payRate: Number(r.payRate) || 0,
     ...(r.flagRate !== undefined ? { flagRate: Number(r.flagRate) || 0 } : {}),
     overtimeMultiplier: Number(r.overtimeMultiplier) || 1.5,

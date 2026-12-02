@@ -292,7 +292,8 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
     const totalSales = totalLabor + totalParts;
     const avgSalesPerRO = totalROs > 0 ? totalSales / totalROs : 0;
-    const daysCount = records.length;
+    const closedDaysCount = records.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, records.length - closedDaysCount);
     const avgROsPerDay = daysCount > 0 ? totalROs / daysCount : 0;
     const hoursPerRO = totalROs > 0 ? totalTechHours / totalROs : 0;
     const efficiencyPct = totalActualHours > 0 ? (totalTechHours / totalActualHours) * 100 : 0;
@@ -300,6 +301,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
     return {
       daysCount,
+      closedDaysCount,
       totalROs,
       avgROsPerDay,
       totalActualHours,
@@ -348,7 +350,8 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
     const totalSales = totalLabor + totalParts;
     const avgSalesPerRO = totalROs > 0 ? totalSales / totalROs : 0;
-    const daysCount = scopedRecords.length;
+    const closedDaysCount = scopedRecords.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, scopedRecords.length - closedDaysCount);
     const avgROsPerDay = daysCount > 0 ? totalROs / daysCount : 0;
     const hoursPerRO = totalROs > 0 ? totalTechHours / totalROs : 0;
     const efficiencyPct = totalActualHours > 0 ? (totalTechHours / totalActualHours) * 100 : 0;
@@ -357,6 +360,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     return {
       periodLabel,
       daysCount,
+      closedDaysCount,
       totalROs,
       avgROsPerDay,
       totalActualHours,
@@ -414,7 +418,8 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       ytdFlagHours += c.techHours;
       ytdTotalSales += c.totalSales;
     });
-    const ytdDaysCount = ytdRecords.length;
+    const ytdClosedDaysCount = ytdRecords.filter(r => r.isClosedHoliday).length;
+    const ytdDaysCount = Math.max(0, ytdRecords.length - ytdClosedDaysCount);
     const ytdAvgDailyROs = ytdDaysCount > 0 ? ytdROCount / ytdDaysCount : 0;
 
     // Prior Year same YTD window comparison (if prior year data exists)
@@ -441,9 +446,10 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     ytdRecords.forEach(r => {
       const mKey = r.date.slice(0, 7);
       const c = computeDailyTotals(r);
+      const openDayIncrement = c.isClosedHoliday ? 0 : 1;
       const existing = ytdMonthMap.get(mKey);
       if (existing) {
-        existing.daysCount += 1;
+        existing.daysCount += openDayIncrement;
         existing.totalROCount += c.roCount;
         existing.totalActualHours += c.actualHours;
         existing.totalTechHours += c.techHours;
@@ -457,7 +463,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
         ytdMonthMap.set(mKey, {
           monthKey: mKey,
           monthLabel: label,
-          daysCount: 1,
+          daysCount: openDayIncrement,
           totalROCount: c.roCount,
           totalActualHours: c.actualHours,
           totalTechHours: c.techHours,
@@ -621,6 +627,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       'Average $/RO ($)',
       'Labor %',
       'Parts %',
+      'Closed / Holiday',
       'Notes'
     ];
 
@@ -646,6 +653,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
         `$${c.avgSalesPerRO.toFixed(2)}`,
         `${c.laborPct.toFixed(1)}%`,
         `${c.partsPct.toFixed(1)}%`,
+        c.isClosedHoliday ? 'Yes' : 'No',
         r.notes || ''
       ];
       lines.push(row.map(v => `"${v}"`).join(','));
@@ -1318,10 +1326,49 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                       ).toLocaleDateString('en-US', { weekday: 'short' });
 
                       return (
-                        <tr key={record.date} className="hover:bg-emerald-50/30 transition-colors">
+                        <tr
+                          key={record.date}
+                          className={`transition-colors ${
+                            computed.isClosedHoliday
+                              ? 'bg-amber-50/70 hover:bg-amber-50'
+                              : 'hover:bg-emerald-50/30'
+                          }`}
+                        >
                           <td className="px-2.5 py-2 font-mono font-black text-slate-900 whitespace-nowrap">
-                            <span className="text-slate-400 font-sans font-bold mr-1.5">{dayName}</span>
-                            {record.date}
+                            <div className="flex items-center gap-2">
+                              <span>
+                                <span className="text-slate-400 font-sans font-bold mr-1.5">{dayName}</span>
+                                {record.date}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextClosed = !record.isClosedHoliday;
+                                  handleUpdateRecord(
+                                    record.date,
+                                    { isClosedHoliday: nextClosed },
+                                    { immediate: true }
+                                  );
+                                  triggerSaveToast(
+                                    nextClosed
+                                      ? `${record.date} marked Closed / Holiday (excluded from daily averages).`
+                                      : `${record.date} reopened as a normal shop day.`
+                                  );
+                                }}
+                                title={
+                                  computed.isClosedHoliday
+                                    ? 'Click to mark as an open shop day'
+                                    : 'Mark as Closed / Holiday so it is excluded from Avg ROs/Day & daily averages'
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-bold border transition-colors cursor-pointer ${
+                                  computed.isClosedHoliday
+                                    ? 'bg-amber-200/80 text-amber-950 border-amber-400 hover:bg-amber-300'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-300'
+                                }`}
+                              >
+                                {computed.isClosedHoliday ? 'Holiday / Closed' : 'Holiday?'}
+                              </button>
+                            </div>
                           </td>
                           <td className="px-2.5 py-2 font-medium text-slate-600 text-[11px] whitespace-nowrap">
                             {weekInfo.label.replace('Pay Period: ', '')}
@@ -1384,7 +1431,11 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
                           {/* Efficiency % (Flag / Actual) */}
                           <td className="px-2 py-2 text-center font-mono font-bold whitespace-nowrap">
-                            {computed.actualHours > 0 ? (
+                            {computed.isClosedHoliday && computed.actualHours === 0 ? (
+                              <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-sans font-black bg-amber-100 text-amber-900 border border-amber-300">
+                                CLOSED
+                              </span>
+                            ) : computed.actualHours > 0 ? (
                               <span
                                 className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-black ${
                                   computed.efficiencyPct >= 100

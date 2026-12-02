@@ -103,6 +103,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
   const lastSortedRowOrderRef = useRef<string[]>([]);
   const [actualHoursDrafts, setActualHoursDrafts] = useState<Record<string, string>>({});
   const [flaggedHoursDrafts, setFlaggedHoursDrafts] = useState<Record<string, string>>({});
+  const [holidayPtoDrafts, setHolidayPtoDrafts] = useState<Record<string, string>>({});
 
   // Comparison specific selector (compare week A vs week B)
   const [compareWeekAId, setCompareWeekAId] = useState<string>(() => weeks[0]?.id || '');
@@ -325,6 +326,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
       payType: 'FLAT_RATE',
       actualHours: 0,
       flaggedHours: 0,
+      holidayPtoHours: 0,
       payRate: 30.00,
       laborSales: 0.00,
       grossProfit: 0.00,
@@ -732,8 +734,10 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                 <div className="text-base sm:text-lg font-black text-slate-900 font-mono mt-0.5">
                   {activeWeekSummary.totalActualHours.toFixed(1)} <span className="text-xs font-normal text-slate-400">/</span> {activeWeekSummary.totalFlaggedHours.toFixed(1)}
                 </div>
-                <span className="text-[10px] text-slate-500">
-                  Clock vs. Billable Hrs
+                <span className="text-[10px] text-slate-500 block">
+                  {activeWeekSummary.totalHolidayPtoHours > 0
+                    ? `+ ${activeWeekSummary.totalHolidayPtoHours.toFixed(1)}h Hol/PTO (excl. Eff.)`
+                    : 'Clock vs. Billable Hrs'}
                 </span>
               </div>
 
@@ -752,7 +756,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   {activeWeekSummary.overallEfficiencyPct.toFixed(1)}%
                 </div>
                 <span className="text-[10px] text-slate-500">
-                  Target: 100%+
+                  Target: 100%+ (Worked Hrs)
                 </span>
               </div>
 
@@ -764,8 +768,10 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                 <div className="text-base sm:text-lg font-black text-rose-600 font-mono mt-0.5">
                   {formatCurrency(activeWeekSummary.totalPayroll)}
                 </div>
-                <span className="text-[10px] text-slate-500">
-                  Wage & Salary Sum
+                <span className="text-[10px] text-slate-500 block">
+                  {activeWeekSummary.totalHolidayPtoPay > 0
+                    ? `Incl. ${formatCurrency(activeWeekSummary.totalHolidayPtoPay)} Hol/PTO`
+                    : 'Wage & Salary Sum'}
                 </span>
               </div>
 
@@ -885,6 +891,16 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       </th>
                       <th 
                         className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
+                        onClick={() => handleSortClick('holidayPtoHours')}
+                        title="Paid Holiday / PTO hours: added to Total Pay at straight time (except Salary), excluded from Shop Efficiency % & Overtime"
+                      >
+                        <div className="flex items-center justify-end gap-1 text-amber-300">
+                          <span>Holiday / PTO</span>
+                          <ArrowUpDown className="w-3 h-3 text-amber-400" />
+                        </div>
+                      </th>
+                      <th 
+                        className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
                         onClick={() => handleSortClick('efficiencyPct')}
                       >
                         <div className="flex items-center justify-end gap-1">
@@ -945,7 +961,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <tbody className="divide-y divide-slate-200">
                     {computedRows.length === 0 ? (
                       <tr>
-                        <td colSpan={13} className="py-12 text-center text-slate-500">
+                        <td colSpan={14} className="py-12 text-center text-slate-500">
                           <p className="font-semibold text-sm">No employees listed in this sheet.</p>
                           <p className="text-xs text-slate-400 mt-1">Click "+ Add Employee Row" or "Sync Names from Staff" above.</p>
                         </td>
@@ -1084,7 +1100,54 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                               />
                             </td>
 
-                            {/* Efficiency % (Computed) */}
+                            {/* Holiday / PTO Hours (Paid straight time, excluded from Efficiency % & OT) */}
+                            <td className="py-1.5 px-2 text-right min-w-[85px]">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={
+                                  holidayPtoDrafts[r.id] !== undefined
+                                    ? holidayPtoDrafts[r.id]
+                                    : (r.holidayPtoHours ? String(r.holidayPtoHours) : '')
+                                }
+                                onFocus={() => {
+                                  focusedInputsRef.current += 1;
+                                  setHolidayPtoDrafts(prev => ({
+                                    ...prev,
+                                    [r.id]: r.holidayPtoHours ? String(r.holidayPtoHours) : ''
+                                  }));
+                                }}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setHolidayPtoDrafts(prev => ({ ...prev, [r.id]: raw }));
+                                  const parsed = raw.trim() === '' ? 0 : Math.max(0, Number(raw) || 0);
+                                  handleUpdateRow(r.id, { holidayPtoHours: parsed }, { immediate: false });
+                                }}
+                                onBlur={() => {
+                                  focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                  setHolidayPtoDrafts(prev => {
+                                    const next = { ...prev };
+                                    delete next[r.id];
+                                    return next;
+                                  });
+                                  flushCloudSync();
+                                }}
+                                aria-label={`Holiday or PTO hours for ${r.name}`}
+                                title={
+                                  isSalary
+                                    ? 'Track Holiday/PTO hours (already covered by weekly salary; excluded from Efficiency %)'
+                                    : 'Paid Holiday/PTO hours at straight-time pay rate (excluded from Efficiency % & Overtime)'
+                                }
+                                className={`w-20 px-2 py-1 text-right font-mono font-bold rounded focus:outline-hidden border ${
+                                  r.holidayPtoHours > 0
+                                    ? 'bg-amber-50 border-amber-300 text-amber-950 focus:bg-white focus:border-amber-500'
+                                    : 'bg-white/70 hover:bg-white focus:bg-white border-slate-200 hover:border-slate-300 focus:border-amber-500 text-slate-900'
+                                }`}
+                              />
+                            </td>
+
+                            {/* Efficiency % (Computed strictly on Worked Actual Hours) */}
                             <td className="py-1.5 px-3 text-right font-mono font-black text-xs min-w-[90px]">
                               <span className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-bold ${
                                 r.efficiencyPct >= 115 
@@ -1170,7 +1233,12 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
 
                             {/* Total Pay ($ Computed) */}
                             <td className="py-1.5 px-3 text-right font-mono font-bold text-rose-700 text-xs min-w-[95px]">
-                              {formatCurrency(r.totalPay)}
+                              <div>{formatCurrency(r.totalPay)}</div>
+                              {r.holidayPtoPay > 0 && (
+                                <div className="text-[10px] font-semibold text-amber-700">
+                                  incl. {formatCurrency(r.holidayPtoPay)} hol
+                                </div>
+                              )}
                             </td>
 
                             {/* Labor Sales ($ Direct Input) */}
@@ -1266,6 +1334,11 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         <td className="py-3 px-3 text-right text-white">
                           {activeWeekSummary.totalFlaggedHours.toFixed(1)}h
                         </td>
+                        <td className="py-3 px-3 text-right text-amber-300">
+                          {activeWeekSummary.totalHolidayPtoHours > 0
+                            ? `${activeWeekSummary.totalHolidayPtoHours.toFixed(1)}h`
+                            : '0.0h'}
+                        </td>
                         <td className="py-3 px-3 text-right text-emerald-400 font-black">
                           {activeWeekSummary.overallEfficiencyPct.toFixed(1)}%
                         </td>
@@ -1295,6 +1368,10 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
               {/* Table Bottom Help Footer */}
               <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between text-[11px] text-slate-500 gap-2">
                 <div className="flex items-center gap-3 flex-wrap">
+                  <span><strong>EFFICIENCY %:</strong> Flagged Hrs ÷ Actual Worked Hrs (excludes Holiday/PTO)</span>
+                  <span>•</span>
+                  <span><strong>HOLIDAY / PTO:</strong> Paid straight time (except Salary), excluded from Efficiency % &amp; OT</span>
+                  <span>•</span>
                   <span><strong>EFFECTIVE LABOR RATE:</strong> Labor Sales ÷ Flagged Hours</span>
                   <span>•</span>
                   <span><strong>GROSS PROFIT:</strong> Labor Sales − Total Pay</span>
@@ -1361,6 +1438,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       <th className="py-2.5 px-3 text-center">Staff Count</th>
                       <th className="py-2.5 px-3 text-right">Actual Hours</th>
                       <th className="py-2.5 px-3 text-right">Flagged Hours</th>
+                      <th className="py-2.5 px-3 text-right text-amber-800">Holiday / PTO</th>
                       <th className="py-2.5 px-3 text-right">Efficiency %</th>
                       <th className="py-2.5 px-3 text-right">Total Payroll</th>
                       <th className="py-2.5 px-3 text-right">Total Revenue</th>
@@ -1416,6 +1494,11 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                 </span>
                               )}
                             </div>
+                          </td>
+
+                          {/* Holiday / PTO Hours */}
+                          <td className="py-3 px-3 text-right font-mono text-amber-800 font-bold">
+                            {summary.totalHolidayPtoHours > 0 ? `${summary.totalHolidayPtoHours.toFixed(1)}h` : '—'}
                           </td>
 
                           {/* Efficiency % */}
@@ -1612,6 +1695,11 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <div className="text-lg font-mono font-black text-white mt-1">
                     {runningTotals.totalActualHours.toFixed(1)} hrs
                   </div>
+                  {runningTotals.totalHolidayPtoHours > 0 && (
+                    <span className="text-[10px] text-amber-300 font-bold">
+                      + {runningTotals.totalHolidayPtoHours.toFixed(1)}h Hol/PTO
+                    </span>
+                  )}
                 </div>
 
                 <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700">
@@ -1675,6 +1763,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       <th className="py-2.5 px-3 text-center">Weeks Logged</th>
                       <th className="py-2.5 px-3 text-right">Total Actual Hrs</th>
                       <th className="py-2.5 px-3 text-right">Total Flagged Hrs</th>
+                      <th className="py-2.5 px-3 text-right text-amber-300">Holiday / PTO</th>
                       <th className="py-2.5 px-3 text-right">Avg Efficiency %</th>
                       <th className="py-2.5 px-3 text-right">Total Pay ($)</th>
                       <th className="py-2.5 px-3 text-right">Revenue Produced</th>
@@ -1706,6 +1795,9 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">
                           {emp.totalFlaggedHours.toFixed(1)}h
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-bold text-amber-800">
+                          {emp.totalHolidayPtoHours > 0 ? `${emp.totalHolidayPtoHours.toFixed(1)}h` : '—'}
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-black">
                           <span className={emp.avgEfficiencyPct >= 100 ? 'text-emerald-600' : 'text-amber-600'}>
@@ -1761,7 +1853,10 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
             <div className="grid grid-cols-3 gap-4 p-3 bg-slate-50 border border-slate-300 rounded-lg text-xs">
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Total Hours</span>
-                <div className="font-mono font-bold text-sm">{activeWeekSummary.totalActualHours.toFixed(1)} Act / {activeWeekSummary.totalFlaggedHours.toFixed(1)} Flag</div>
+                <div className="font-mono font-bold text-sm">
+                  {activeWeekSummary.totalActualHours.toFixed(1)} Act / {activeWeekSummary.totalFlaggedHours.toFixed(1)} Flag
+                  {activeWeekSummary.totalHolidayPtoHours > 0 ? ` / ${activeWeekSummary.totalHolidayPtoHours.toFixed(1)} Hol` : ''}
+                </div>
               </div>
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-500 block">Shop Efficiency</span>
@@ -1781,6 +1876,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <th className="p-2">Pay Type</th>
                   <th className="p-2 text-right">Actual Hrs</th>
                   <th className="p-2 text-right">Flagged Hrs</th>
+                  <th className="p-2 text-right">Hol / PTO</th>
                   <th className="p-2 text-right">Efficiency %</th>
                   <th className="p-2 text-right">Rate</th>
                   <th className="p-2 text-right">Total Pay</th>
@@ -1797,6 +1893,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       <td className="p-2">{comp.payType}</td>
                       <td className="p-2 text-right font-mono">{comp.actualHours > 0 ? comp.actualHours.toFixed(1) : ''}</td>
                       <td className="p-2 text-right font-mono font-bold">{comp.flaggedHours > 0 ? comp.flaggedHours.toFixed(1) : ''}</td>
+                      <td className="p-2 text-right font-mono">{comp.holidayPtoHours > 0 ? comp.holidayPtoHours.toFixed(1) : ''}</td>
                       <td className="p-2 text-right font-mono">{comp.efficiencyPct.toFixed(1)}%</td>
                       <td className="p-2 text-right font-mono">${comp.payRate.toFixed(2)}</td>
                       <td className="p-2 text-right font-mono">{formatCurrency(comp.totalPay)}</td>

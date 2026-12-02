@@ -14,6 +14,7 @@ export function normalizeDailySalesRecord(raw: Partial<DailySalesRecord> & { dat
     techHours: Math.max(0, Number(raw.techHours) || 0),
     laborSales: Math.max(0, Number(raw.laborSales) || 0),
     partsSales: Math.max(0, Number(raw.partsSales) || 0),
+    ...(raw.isClosedHoliday ? { isClosedHoliday: true } : {}),
     ...(raw.notes ? { notes: raw.notes } : { notes: '' }),
     ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {})
   };
@@ -23,6 +24,7 @@ export function normalizeDailySalesRecord(raw: Partial<DailySalesRecord> & { dat
  * Computes totals and percentages for a single daily record
  */
 export function computeDailyTotals(record: DailySalesRecord): DailySalesTotals {
+  const isClosedHoliday = Boolean(record.isClosedHoliday);
   const roCount = Math.max(0, Number(record.roCount) || 0);
   const actualHours = Math.max(0, Number(record.actualHours) || 0);
   const techHours = Math.max(0, Number(record.techHours) || 0);
@@ -52,6 +54,7 @@ export function computeDailyTotals(record: DailySalesRecord): DailySalesTotals {
     hoursPerRO,
     laborPct,
     partsPct,
+    isClosedHoliday,
   };
 }
 
@@ -149,7 +152,8 @@ export function groupRecordsByWedTueWeeks(records: DailySalesRecord[]): WedTueWe
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const daysCount = value.records.length;
+    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, value.records.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -167,6 +171,7 @@ export function groupRecordsByWedTueWeeks(records: DailySalesRecord[]): WedTueWe
       weekEndingDate: value.endDate,
       weekLabel: value.label,
       daysCount,
+      closedDaysCount,
       totalROCount,
       totalActualHours,
       totalTechHours,
@@ -282,7 +287,8 @@ export function groupRecordsByCalendarWeeks(records: DailySalesRecord[]): WedTue
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const daysCount = value.records.length;
+    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, value.records.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -300,6 +306,7 @@ export function groupRecordsByCalendarWeeks(records: DailySalesRecord[]): WedTue
       weekEndingDate: value.endDate,
       weekLabel: value.label,
       daysCount,
+      closedDaysCount,
       totalROCount,
       totalActualHours,
       totalTechHours,
@@ -379,7 +386,8 @@ export function groupRecordsByMonth(records: DailySalesRecord[]): MonthlySalesSu
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const daysCount = value.records.length;
+    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, value.records.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -397,6 +405,7 @@ export function groupRecordsByMonth(records: DailySalesRecord[]): MonthlySalesSu
       year: value.year,
       month: value.month,
       daysCount,
+      closedDaysCount,
       totalROCount,
       totalActualHours,
       totalTechHours,
