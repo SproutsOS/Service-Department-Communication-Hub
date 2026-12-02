@@ -1298,7 +1298,9 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                     <th className="px-2.5 py-2.5">Date</th>
                     <th className="px-2.5 py-2.5">Wed–Tue Pay Period</th>
                     <th className="px-2 py-2.5 text-center"># of ROs</th>
-                    <th className="px-2 py-2.5 text-center">Actual Hrs</th>
+                    <th className="px-1.5 py-2 text-center leading-tight w-16">
+                      Actual<br />Hrs
+                    </th>
                     <th className="px-2 py-2.5 text-center">Flag Hrs</th>
                     <th className="px-2 py-2.5 text-center">Eff %</th>
                     <th className="px-2 py-2.5">Total Labor Sales ($)</th>
@@ -1394,7 +1396,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                           </td>
 
                           {/* Actual Hours */}
-                          <td className="px-2 py-2 text-center">
+                          <td className="px-1.5 py-2 text-center w-16">
                             <NumericCellInput
                               step="any"
                               value={computed.actualHours}
@@ -1407,7 +1409,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                                 focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
                                 flushCloudSync();
                               }}
-                              className="w-20 px-2 py-1 bg-white border border-slate-300 rounded text-center font-mono font-extrabold text-xs text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                              className="w-14 px-1.5 py-1 bg-white border border-slate-300 rounded text-center font-mono font-extrabold text-xs text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
                             />
                           </td>
 

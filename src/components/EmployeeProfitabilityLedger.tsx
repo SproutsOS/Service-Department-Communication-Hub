@@ -872,12 +872,14 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       </th>
                       <th className="py-2.5 px-3">Pay Type</th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
+                        className="py-2 px-1.5 text-right cursor-pointer hover:bg-slate-800 whitespace-normal w-16"
                         onClick={() => handleSortClick('actualHours')}
                       >
                         <div className="flex items-center justify-end gap-1">
-                          <span>Actual Hrs</span>
-                          <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                          <span className="leading-tight text-right">
+                            Actual<br />Hrs
+                          </span>
+                          <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                         </div>
                       </th>
                       <th 
@@ -919,30 +921,36 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         </div>
                       </th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
+                        className="py-2 px-1.5 text-right cursor-pointer hover:bg-slate-800 whitespace-normal w-24"
                         onClick={() => handleSortClick('laborSales')}
                       >
                         <div className="flex items-center justify-end gap-1 text-emerald-300">
-                          <span>Labor Sales ($)</span>
-                          <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                          <span className="leading-tight text-right">
+                            Labor<br />Sales ($)
+                          </span>
+                          <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                         </div>
                       </th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
+                        className="py-2 px-1.5 text-right cursor-pointer hover:bg-slate-800 whitespace-normal w-24"
                         onClick={() => handleSortClick('effectiveLaborRate')}
                       >
                         <div className="flex items-center justify-end gap-1 text-blue-300">
-                          <span>Effective Rate ($/Billed Hr)</span>
-                          <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                          <span className="leading-tight text-right">
+                            Effective Rate<br />($/Billed Hr)
+                          </span>
+                          <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                         </div>
                       </th>
                       <th 
-                        className="py-2.5 px-3 text-right cursor-pointer hover:bg-slate-800"
+                        className="py-2 px-1.5 text-right cursor-pointer hover:bg-slate-800 whitespace-normal w-24"
                         onClick={() => handleSortClick('grossProfit')}
                       >
                         <div className="flex items-center justify-end gap-1 text-emerald-300">
-                          <span>Gross Profit ($)</span>
-                          <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                          <span className="leading-tight text-right">
+                            Gross<br />Profit ($)
+                          </span>
+                          <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                         </div>
                       </th>
                       <th 
@@ -1004,12 +1012,12 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                               />
                             </td>
 
-                            {/* Pay Type Selector (Salary / Flat Rate / Hourly / Hourly + Flag) */}
-                            <td className="py-1.5 px-2 min-w-[130px]">
+                            {/* Pay Type Selector (Salary / Flat Rate / Hourly / HR+FLAG) */}
+                            <td className="py-1.5 px-1.5 min-w-[100px]">
                               <select
                                 value={r.payType}
                                 onChange={(e) => handleUpdateRow(r.id, { payType: e.target.value as EmployeePayType }, { immediate: true })}
-                                className={`px-2 py-1 text-xs font-bold rounded border cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-blue-500 ${
+                                className={`px-1.5 py-1 text-xs font-bold rounded border cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-blue-500 ${
                                   isSalary 
                                     ? 'bg-purple-50 text-purple-800 border-purple-300' 
                                     : isHourlyPlusFlag
@@ -1021,13 +1029,13 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                               >
                                 <option value="FLAT_RATE">FLAT RATE</option>
                                 <option value="HOURLY">HOURLY</option>
-                                <option value="HOURLY_PLUS_FLAG">HOURLY + FLAG</option>
+                                <option value="HOURLY_PLUS_FLAG">HR+FLAG</option>
                                 <option value="SALARY">SALARY</option>
                               </select>
                             </td>
 
                             {/* Actual Hours (Clock Hours) */}
-                            <td className="py-1.5 px-2 text-right min-w-[85px]">
+                            <td className="py-1.5 px-1.5 text-right w-16">
                               <input
                                 type="number"
                                 step="any"
@@ -1059,7 +1067,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                   flushCloudSync();
                                 }}
                                 aria-label={`Actual hours for ${r.name}`}
-                                className="w-20 px-2 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
+                                className="w-14 px-1.5 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
                               />
                             </td>
 
@@ -1242,8 +1250,8 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                             </td>
 
                             {/* Labor Sales ($ Direct Input) */}
-                            <td className="py-1.5 px-2 text-right min-w-[125px]">
-                              <div className="flex items-center justify-end gap-1">
+                            <td className="py-1.5 px-1.5 text-right w-24">
+                              <div className="flex items-center justify-end gap-0.5">
                                 <span className="text-slate-400 text-xs font-semibold">$</span>
                                 <input
                                   type="number"
@@ -1261,15 +1269,15 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                     flushCloudSync();
                                   }}
                                   placeholder="0.00"
-                                  className="w-24 px-2 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
+                                  className="w-[74px] px-1.5 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
                                 />
                               </div>
                             </td>
 
                             {/* Effective Labor Rate ($/Billed Hr = Labor Sales / Flagged Hours) */}
-                            <td className="py-1.5 px-3 text-right font-mono font-bold text-xs min-w-[130px]">
+                            <td className="py-1.5 px-1.5 text-right font-mono font-bold text-xs w-24">
                               {r.flaggedHours > 0 ? (
-                                <span className="inline-block px-2 py-0.5 rounded bg-blue-50 text-blue-900 font-black border border-blue-200/80">
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 font-black border border-blue-200/80">
                                   ${r.effectiveLaborRate.toFixed(2)}/hr
                                 </span>
                               ) : (
@@ -1278,7 +1286,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                             </td>
 
                             {/* Gross Profit ($ Computed: Labor Sales - Total Pay) */}
-                            <td className="py-1.5 px-3 text-right font-mono font-black text-xs min-w-[110px]">
+                            <td className="py-1.5 px-1.5 text-right font-mono font-black text-xs w-24">
                               <span className={r.grossProfit >= 0 ? 'text-emerald-700 font-extrabold' : 'text-rose-600 font-extrabold'}>
                                 {formatCurrency(r.grossProfit)}
                               </span>
@@ -1328,7 +1336,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                           WEEK TOTALS ({computedRows.length})
                         </td>
                         <td className="py-3 px-3 text-slate-400">--</td>
-                        <td className="py-3 px-3 text-right text-white">
+                        <td className="py-3 px-1.5 text-right text-white w-16">
                           {activeWeekSummary.totalActualHours.toFixed(1)}h
                         </td>
                         <td className="py-3 px-3 text-right text-white">
@@ -1346,13 +1354,13 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         <td className="py-3 px-3 text-right text-rose-300 font-black">
                           {formatCurrency(activeWeekSummary.totalPayroll)}
                         </td>
-                        <td className="py-3 px-3 text-right text-white font-black">
+                        <td className="py-3 px-1.5 text-right text-white font-black w-24">
                           {formatCurrency(activeWeekSummary.totalRevenue)}
                         </td>
-                        <td className="py-3 px-3 text-right text-blue-300 font-black">
+                        <td className="py-3 px-1.5 text-right text-blue-300 font-black w-24">
                           ${activeWeekSummary.avgEffectiveLaborRate.toFixed(2)}/hr
                         </td>
-                        <td className="py-3 px-3 text-right text-emerald-400 font-black">
+                        <td className="py-3 px-1.5 text-right text-emerald-400 font-black w-24">
                           {formatCurrency(activeWeekSummary.totalGrossProfit)}
                         </td>
                         <td className="py-3 px-3 text-right text-emerald-300 font-black">
@@ -1380,7 +1388,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <span>•</span>
                   <span><strong>HOURLY:</strong> Actual Hrs × Pay Rate (1.5x OT after 40h)</span>
                   <span>•</span>
-                  <span><strong>HOURLY + FLAG:</strong> (Actual Hrs × Base Rate) + (Flagged Hrs × Flag Rate)</span>
+                  <span><strong>HR+FLAG:</strong> (Actual Hrs × Base Rate) + (Flagged Hrs × Flag Rate)</span>
                   <span>•</span>
                   <span><strong>SALARY:</strong> Fixed Weekly Base Pay</span>
                 </div>
@@ -1781,10 +1789,11 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         <td className="py-3 px-3">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             emp.payType === 'SALARY' ? 'bg-purple-100 text-purple-800' :
+                            emp.payType === 'HOURLY_PLUS_FLAG' ? 'bg-indigo-100 text-indigo-800' :
                             emp.payType === 'FLAT_RATE' ? 'bg-blue-100 text-blue-800' :
                             'bg-emerald-100 text-emerald-800'
                           }`}>
-                            {emp.payType.replace('_', ' ')}
+                            {emp.payType === 'HOURLY_PLUS_FLAG' ? 'HR+FLAG' : emp.payType.replace('_', ' ')}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-center font-mono text-slate-600">
