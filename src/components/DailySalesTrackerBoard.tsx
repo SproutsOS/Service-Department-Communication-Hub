@@ -12,9 +12,11 @@ import {
   Hash,
   Minus,
   Clock,
-  ArrowLeftRight
+  ArrowLeftRight,
+  RefreshCw
 } from 'lucide-react';
 import { DailySalesRecord } from '../types/dailySales';
+import { TechTimeCardEntry } from '../types/timeCards';
 import {
   computeDailyTotals,
   groupRecordsByWedTueWeeks,
@@ -26,8 +28,18 @@ import {
   getWedTueWeekPeriodForDate,
   getSunSatWeekPeriodForDate
 } from '../utils/dailySalesCalculations';
+import {
+  loadTechTimeCardsFromLocal,
+  saveTechTimeCardsToLocal,
+  normalizeTimeCardEntry,
+  computeDailyTimeCardAggregates
+} from '../utils/timeCardCalculations';
 import { formatCurrency } from '../utils/formatters';
-import { syncDailySalesToCloud, subscribeToDailySales } from '../lib/firestoreSync';
+import {
+  syncDailySalesToCloud,
+  subscribeToDailySales,
+  subscribeToTechTimeCards
+} from '../lib/firestoreSync';
 import {
   DailySalesCategoryGraphs,
   CategoryGraphKey,
@@ -257,6 +269,39 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     });
     return () => unsubscribe();
   }, []);
+
+  // Saved Tech Time Cards (for pulling daily shop Actual Hours)
+  const [timeCards, setTimeCards] = useState<TechTimeCardEntry[]>(() => loadTechTimeCardsFromLocal());
+
+  useEffect(() => {
+    const unsubscribe = subscribeToTechTimeCards((cloudCards) => {
+      if (cloudCards && Array.isArray(cloudCards)) {
+        const normalized = cloudCards
+          .map(c => normalizeTimeCardEntry(c))
+          .filter((c): c is TechTimeCardEntry => c !== null);
+        setTimeCards(normalized);
+        saveTechTimeCardsToLocal(normalized);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const timeCardAggregates = useMemo(
+    () => computeDailyTimeCardAggregates(timeCards),
+    [timeCards]
+  );
+
+  const pendingTimeCardDates = useMemo(() => {
+    const recordMap = new Map<string, DailySalesRecord>();
+    records.forEach(r => recordMap.set(r.date, r));
+    return Object.keys(timeCardAggregates).filter(dateStr => {
+      const agg = timeCardAggregates[dateStr];
+      if (!agg || agg.totalHours <= 0) return false;
+      const existing = recordMap.get(dateStr);
+      const currentActual = existing ? Number(existing.actualHours) || 0 : 0;
+      return Math.abs(currentActual - agg.totalHours) > 0.01;
+    });
+  }, [records, timeCardAggregates]);
 
   // Compute Wednesday–Tuesday Weekly Rollups
   const wedTueWeeksList = useMemo(() => {
@@ -597,6 +642,56 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
   const triggerSaveToast = (msg: string) => {
     setSaveToast(msg);
     setTimeout(() => setSaveToast(null), 3000);
+  };
+
+  // Pull all saved Time Card hours into the Actual Hours column
+  const handlePullAllTimeCards = () => {
+    const datesWithCards = Object.keys(timeCardAggregates).filter(
+      d => (timeCardAggregates[d]?.totalHours || 0) > 0
+    );
+    if (datesWithCards.length === 0) {
+      triggerSaveToast('No saved tech time card hours found yet.');
+      return;
+    }
+
+    const current = latestRecordsRef.current;
+    const recordMap = new Map<string, DailySalesRecord>();
+    current.forEach(r => recordMap.set(r.date, r));
+
+    const now = new Date().toISOString();
+    let updatedCount = 0;
+
+    datesWithCards.forEach(dateStr => {
+      const agg = timeCardAggregates[dateStr];
+      if (!agg || agg.totalHours <= 0) return;
+      const existing = recordMap.get(dateStr);
+      if (existing) {
+        const prev = Number(existing.actualHours) || 0;
+        if (Math.abs(prev - agg.totalHours) > 0.01) {
+          recordMap.set(dateStr, { ...existing, actualHours: agg.totalHours, updatedAt: now });
+          updatedCount += 1;
+        }
+      } else {
+        recordMap.set(dateStr, {
+          date: dateStr,
+          roCount: 0,
+          actualHours: agg.totalHours,
+          techHours: 0,
+          laborSales: 0,
+          partsSales: 0,
+          updatedAt: now
+        });
+        updatedCount += 1;
+      }
+    });
+
+    if (updatedCount === 0) {
+      triggerSaveToast('All Actual Hours already match your saved Time Cards.');
+      return;
+    }
+
+    saveRecords(Array.from(recordMap.values()), { immediate: true });
+    triggerSaveToast(`Pulled Time Card hours into Actual Hours for ${updatedCount} day(s).`);
   };
 
   // Filtered daily records
@@ -1266,7 +1361,27 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {(activeTab === 'DAILY' || activeTab === 'RO_COUNT') && (
+                <button
+                  type="button"
+                  onClick={handlePullAllTimeCards}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer ${
+                    pendingTimeCardDates.length > 0
+                      ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                      : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200'
+                  }`}
+                  title="Pull daily combined technician hours from Saved Tech Time Cards into Actual Hours"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>
+                    {pendingTimeCardDates.length > 0
+                      ? `Pull Time Cards (${pendingTimeCardDates.length})`
+                      : 'Pull Time Cards'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleExportCSV}
@@ -1396,21 +1511,59 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                           </td>
 
                           {/* Actual Hours */}
-                          <td className="px-1.5 py-2 text-center w-16">
-                            <NumericCellInput
-                              step="any"
-                              value={computed.actualHours}
-                              ariaLabel={`Actual hours for ${record.date}`}
-                              onFocusTrack={() => {
-                                focusedInputsRef.current += 1;
-                              }}
-                              onCommit={(val) => handleUpdateRecord(record.date, { actualHours: val })}
-                              onBlurTrack={() => {
-                                focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
-                                flushCloudSync();
-                              }}
-                              className="w-14 px-1.5 py-1 bg-white border border-slate-300 rounded text-center font-mono font-extrabold text-xs text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
-                            />
+                          <td
+                            className="px-1.5 py-2 text-center w-20"
+                            title={
+                              timeCardAggregates[record.date]?.techBreakdown?.length
+                                ? `Saved Time Cards (${timeCardAggregates[record.date].totalHours.toFixed(2)}h):\n` +
+                                  timeCardAggregates[record.date].techBreakdown
+                                    .map(t => `${t.techName}: ${t.hours.toFixed(2)}h`)
+                                    .join('\n')
+                                : undefined
+                            }
+                          >
+                            <div className="flex flex-col items-center gap-0.5">
+                              <NumericCellInput
+                                step="any"
+                                value={computed.actualHours}
+                                ariaLabel={`Actual hours for ${record.date}`}
+                                onFocusTrack={() => {
+                                  focusedInputsRef.current += 1;
+                                }}
+                                onCommit={(val) => handleUpdateRecord(record.date, { actualHours: val })}
+                                onBlurTrack={() => {
+                                  focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                  flushCloudSync();
+                                }}
+                                className="w-14 px-1.5 py-1 bg-white border border-slate-300 rounded text-center font-mono font-extrabold text-xs text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                              />
+                              {(() => {
+                                const agg = timeCardAggregates[record.date];
+                                if (!agg || agg.totalHours <= 0) return null;
+                                const differs = Math.abs(computed.actualHours - agg.totalHours) > 0.01;
+                                return differs ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleUpdateRecord(
+                                        record.date,
+                                        { actualHours: agg.totalHours },
+                                        { immediate: true }
+                                      );
+                                      triggerSaveToast(`Updated ${record.date} Actual Hours to ${agg.totalHours.toFixed(2)}h from Time Cards.`);
+                                    }}
+                                    className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-blue-100 hover:bg-blue-200 text-blue-800 border border-blue-300 cursor-pointer whitespace-nowrap"
+                                    title="Click to pull saved Time Card total into Actual Hours"
+                                  >
+                                    TC: {agg.totalHours.toFixed(1)}h
+                                  </button>
+                                ) : (
+                                  <span className="text-[9px] font-mono font-semibold text-emerald-700 whitespace-nowrap">
+                                    ✓ TC
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           </td>
 
                           {/* Flag Hours */}
@@ -1854,10 +2007,46 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                                 />
                               </div>
                             </td>
-                            <td className="px-3 py-2.5 text-center font-mono font-bold text-indigo-800 whitespace-nowrap">
-                              <span className="text-slate-600">{computed.actualHours.toFixed(1)}</span>
-                              <span className="text-slate-400 mx-1">/</span>
-                              <span>{computed.techHours.toFixed(1)}h</span>
+                            <td
+                              className="px-3 py-2.5 text-center font-mono font-bold text-indigo-800 whitespace-nowrap"
+                              title={
+                                timeCardAggregates[record.date]?.techBreakdown?.length
+                                  ? `Saved Time Cards (${timeCardAggregates[record.date].totalHours.toFixed(2)}h):\n` +
+                                    timeCardAggregates[record.date].techBreakdown
+                                      .map(t => `${t.techName}: ${t.hours.toFixed(2)}h`)
+                                      .join('\n')
+                                  : undefined
+                              }
+                            >
+                              <div className="inline-flex items-center gap-1.5">
+                                <span>
+                                  <span className="text-slate-600">{computed.actualHours.toFixed(1)}</span>
+                                  <span className="text-slate-400 mx-1">/</span>
+                                  <span>{computed.techHours.toFixed(1)}h</span>
+                                </span>
+                                {(() => {
+                                  const agg = timeCardAggregates[record.date];
+                                  if (!agg || agg.totalHours <= 0) return null;
+                                  const differs = Math.abs(computed.actualHours - agg.totalHours) > 0.01;
+                                  return differs ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        handleUpdateRecord(
+                                          record.date,
+                                          { actualHours: agg.totalHours },
+                                          { immediate: true }
+                                        );
+                                        triggerSaveToast(`Updated ${record.date} Actual Hours to ${agg.totalHours.toFixed(2)}h from Time Cards.`);
+                                      }}
+                                      className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-100 hover:bg-blue-200 text-blue-800 border border-blue-300 cursor-pointer"
+                                      title="Pull saved Time Card hours into Actual Hours"
+                                    >
+                                      TC {agg.totalHours.toFixed(1)}h
+                                    </button>
+                                  ) : null;
+                                })()}
+                              </div>
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
                               {formatCurrency(computed.totalSales)}

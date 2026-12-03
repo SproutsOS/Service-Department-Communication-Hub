@@ -113,6 +113,15 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "name"]
+    },
+    "techTimeCards": {
+      "title": "Technician Time Cards",
+      "description": "Saved Wednesday-to-Tuesday technician punch time cards synced with Daily Sales Actual Hours",
+      "type": "object",
+      "properties": {
+        "cards": { "type": "array" },
+        "updatedAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -135,6 +144,10 @@
     "/settings/shop": {
       "schema": "#/entities/shopSettings",
       "description": "Shop configuration document"
+    },
+    "/settings/techTimeCards": {
+      "schema": "#/entities/techTimeCards",
+      "description": "Saved technician weekly punch time cards document"
     }
   }
 }

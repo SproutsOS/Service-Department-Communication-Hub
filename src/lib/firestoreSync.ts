@@ -18,6 +18,7 @@ import { db, auth } from './firebase';
 import { RepairOrder, User, UrgentNotification, ShopChatMessage, Customer, StandaloneQuote } from '../types';
 import { ProfitabilityWeek } from '../types/employeeProfitability';
 import { DailySalesRecord } from '../types/dailySales';
+import { TechTimeCardEntry } from '../types/timeCards';
 
 // Collection references
 export const REPAIR_ORDERS_COL = 'repairOrders';
@@ -28,6 +29,7 @@ export const SETTINGS_COL = 'settings';
 export const SHOP_SETTINGS_DOC = 'shop';
 export const PROFITABILITY_LEDGER_DOC = 'profitabilityLedger';
 export const DAILY_SALES_TRACKER_DOC = 'dailySalesTracker';
+export const TECH_TIME_CARDS_DOC = 'techTimeCards';
 export const SHOP_MESSAGES_COL = 'shopMessages';
 export const QUOTES_COL = 'standaloneQuotes';
 
@@ -758,6 +760,43 @@ export function subscribeToDailySales(callback: (records: DailySalesRecord[] | n
     callback(null);
   }, (error) => {
     handleFirestoreError(error, OperationType.GET, `${SETTINGS_COL}/${DAILY_SALES_TRACKER_DOC}`);
+  });
+}
+
+/**
+ * Persists Technician Weekly Time Cards to Firestore under settings/techTimeCards
+ */
+export async function syncTechTimeCardsToCloud(cards: TechTimeCardEntry[]): Promise<boolean> {
+  try {
+    const docRef = doc(db, SETTINGS_COL, TECH_TIME_CARDS_DOC);
+    const cleanData = sanitizeForFirestore({
+      cards,
+      updatedAt: new Date().toISOString()
+    });
+    await setDoc(docRef, cleanData, { merge: true });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${SETTINGS_COL}/${TECH_TIME_CARDS_DOC}`);
+    return false;
+  }
+}
+
+/**
+ * Real-time listener for Technician Weekly Time Cards in Firestore.
+ */
+export function subscribeToTechTimeCards(callback: (cards: TechTimeCardEntry[] | null) => void) {
+  const docRef = doc(db, SETTINGS_COL, TECH_TIME_CARDS_DOC);
+  return onSnapshot(docRef, (snapshot) => {
+    if (snapshot.exists()) {
+      const data = snapshot.data();
+      if (Array.isArray(data?.cards)) {
+        callback(data.cards as TechTimeCardEntry[]);
+        return;
+      }
+    }
+    callback(null);
+  }, (error) => {
+    handleFirestoreError(error, OperationType.GET, `${SETTINGS_COL}/${TECH_TIME_CARDS_DOC}`);
   });
 }
 
