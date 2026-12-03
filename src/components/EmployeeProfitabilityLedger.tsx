@@ -1158,8 +1158,8 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                 }}
                                 aria-label={`Holiday or PTO hours for ${r.name}`}
                                 title={
-                                  isSalary
-                                    ? 'Track Holiday/PTO hours (already covered by weekly salary; excluded from Efficiency %)'
+                                  isSalary || isGuaranteePlusFlag
+                                    ? 'Track Holiday/PTO hours (already included in weekly salary/guarantee; excluded from Efficiency %)'
                                     : 'Paid Holiday/PTO hours at straight-time pay rate (excluded from Efficiency % & Overtime)'
                                 }
                                 className={`w-20 px-2 py-1 text-right font-mono font-bold rounded focus:outline-hidden border ${
@@ -1536,7 +1536,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                 <div className="flex items-center gap-3 flex-wrap">
                   <span><strong>EFFICIENCY %:</strong> Flagged Hrs ÷ Actual Worked Hrs (excludes Holiday/PTO)</span>
                   <span>•</span>
-                  <span><strong>HOLIDAY / PTO:</strong> Paid straight time (except Salary), excluded from Efficiency % &amp; OT</span>
+                  <span><strong>HOLIDAY / PTO:</strong> Paid straight time (included in Salary &amp; Guarantee), excluded from Efficiency % &amp; OT</span>
                   <span>•</span>
                   <span><strong>EFFECTIVE LABOR RATE:</strong> Labor Sales ÷ Flagged Hours</span>
                   <span>•</span>

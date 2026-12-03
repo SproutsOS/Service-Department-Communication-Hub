@@ -67,7 +67,7 @@ export function computeEmployeeRow(
     workedPay = hourlyBasePay + flagPay;
   } else if (row.payType === 'GUARANTEE_PLUS_FLAG') {
     // Weekly Guarantee up to guaranteeHours (Flagged or Actual, default Flagged), then flagRate $/hr for every hour over guaranteeHours.
-    // Holiday/PTO hours do NOT count toward hitting the guarantee threshold.
+    // Holiday/PTO hours are already covered by the weekly guarantee and do NOT add extra pay or count toward the overage threshold.
     const guaranteeHours = Math.max(0, Number(row.guaranteeHours) || 0);
     const basisHours = row.guaranteeBasis === 'ACTUAL' ? actualHours : flaggedHours;
     const overHours = Math.max(0, basisHours - guaranteeHours);
@@ -75,13 +75,8 @@ export function computeEmployeeRow(
     workedPay = payRate + (overHours * overRate);
   }
 
-  let holidayHourlyRate = payRate;
-  if (row.payType === 'SALARY') {
-    holidayHourlyRate = 0;
-  } else if (row.payType === 'GUARANTEE_PLUS_FLAG') {
-    const guaranteeHours = Math.max(0, Number(row.guaranteeHours) || 0);
-    holidayHourlyRate = guaranteeHours > 0 ? payRate / guaranteeHours : (Number(row.flagRate) || 0);
-  }
+  // Holiday/PTO pay is already covered by weekly SALARY and GUARANTEE_PLUS_FLAG
+  const holidayHourlyRate = (row.payType === 'SALARY' || row.payType === 'GUARANTEE_PLUS_FLAG') ? 0 : payRate;
   const holidayPtoPay = holidayPtoHours * holidayHourlyRate;
   const totalPay = workedPay + holidayPtoPay;
 
