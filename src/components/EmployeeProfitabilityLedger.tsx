@@ -104,6 +104,9 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
   const [actualHoursDrafts, setActualHoursDrafts] = useState<Record<string, string>>({});
   const [flaggedHoursDrafts, setFlaggedHoursDrafts] = useState<Record<string, string>>({});
   const [holidayPtoDrafts, setHolidayPtoDrafts] = useState<Record<string, string>>({});
+  const [payRateDrafts, setPayRateDrafts] = useState<Record<string, string>>({});
+  const [guaranteeHoursDrafts, setGuaranteeHoursDrafts] = useState<Record<string, string>>({});
+  const [flagRateDrafts, setFlagRateDrafts] = useState<Record<string, string>>({});
 
   // Comparison specific selector (compare week A vs week B)
   const [compareWeekAId, setCompareWeekAId] = useState<string>(() => weeks[0]?.id || '');
@@ -980,6 +983,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                         const isHourly = r.payType === 'HOURLY';
                         const isSalary = r.payType === 'SALARY';
                         const isHourlyPlusFlag = r.payType === 'HOURLY_PLUS_FLAG';
+                        const isGuaranteePlusFlag = r.payType === 'GUARANTEE_PLUS_FLAG';
 
                         return (
                           <tr 
@@ -1012,16 +1016,26 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                               />
                             </td>
 
-                            {/* Pay Type Selector (Salary / Flat Rate / Hourly / HR+FLAG) */}
+                            {/* Pay Type Selector (Salary / Flat Rate / Hourly / HR+FLAG / GUAR+FLAG) */}
                             <td className="py-1.5 px-1.5 min-w-[100px]">
                               <select
                                 value={r.payType}
-                                onChange={(e) => handleUpdateRow(r.id, { payType: e.target.value as EmployeePayType }, { immediate: true })}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as EmployeePayType;
+                                  const updates: Partial<EmployeeProfitabilityRow> = { payType: nextType };
+                                  if (nextType === 'GUARANTEE_PLUS_FLAG') {
+                                    if (r.guaranteeHours === undefined) updates.guaranteeHours = 28;
+                                    if (r.guaranteeBasis === undefined) updates.guaranteeBasis = 'FLAGGED';
+                                  }
+                                  handleUpdateRow(r.id, updates, { immediate: true });
+                                }}
                                 className={`px-1.5 py-1 text-xs font-bold rounded border cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-blue-500 ${
                                   isSalary 
                                     ? 'bg-purple-50 text-purple-800 border-purple-300' 
                                     : isHourlyPlusFlag
                                     ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                                    : isGuaranteePlusFlag
+                                    ? 'bg-teal-50 text-teal-800 border-teal-300'
                                     : isFlatRate 
                                     ? 'bg-blue-50 text-blue-800 border-blue-300' 
                                     : 'bg-emerald-50 text-emerald-800 border-emerald-300'
@@ -1030,6 +1044,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                 <option value="FLAT_RATE">FLAT RATE</option>
                                 <option value="HOURLY">HOURLY</option>
                                 <option value="HOURLY_PLUS_FLAG">HR+FLAG</option>
+                                <option value="GUARANTEE_PLUS_FLAG">GUAR+FLAG</option>
                                 <option value="SALARY">SALARY</option>
                               </select>
                             </td>
@@ -1215,6 +1230,140 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                                     <span className="text-[10px] text-indigo-600 font-bold">/flag</span>
                                   </div>
                                 </div>
+                              ) : isGuaranteePlusFlag ? (
+                                <div className="flex flex-col items-end gap-1 text-[11px]">
+                                  <div className="flex items-center justify-end gap-1">
+                                    <span className="text-teal-700 text-[10px] font-bold">Guar: $</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={
+                                        payRateDrafts[r.id] !== undefined
+                                          ? payRateDrafts[r.id]
+                                          : (r.payRate ? String(r.payRate) : '')
+                                      }
+                                      onFocus={() => {
+                                        focusedInputsRef.current += 1;
+                                        setPayRateDrafts(prev => ({
+                                          ...prev,
+                                          [r.id]: r.payRate ? String(r.payRate) : ''
+                                        }));
+                                      }}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        setPayRateDrafts(prev => ({ ...prev, [r.id]: raw }));
+                                        const parsed = raw.trim() === '' ? 0 : Math.max(0, Number(raw) || 0);
+                                        handleUpdateRow(r.id, { payRate: parsed }, { immediate: false });
+                                      }}
+                                      onBlur={() => {
+                                        focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                        setPayRateDrafts(prev => {
+                                          const next = { ...prev };
+                                          delete next[r.id];
+                                          return next;
+                                        });
+                                        flushCloudSync();
+                                      }}
+                                      className="w-16 px-1.5 py-0.5 text-right font-mono font-bold bg-white focus:bg-white border border-teal-300 focus:border-teal-500 rounded text-slate-900 focus:outline-hidden"
+                                      placeholder="1500"
+                                      title="Weekly guaranteed pay ($)"
+                                    />
+                                    <span className="text-[10px] text-slate-500 font-medium">/wk</span>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1">
+                                    <span className="text-slate-500 text-[10px] font-bold">Up to:</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={
+                                        guaranteeHoursDrafts[r.id] !== undefined
+                                          ? guaranteeHoursDrafts[r.id]
+                                          : (r.guaranteeHours ? String(r.guaranteeHours) : '')
+                                      }
+                                      onFocus={() => {
+                                        focusedInputsRef.current += 1;
+                                        setGuaranteeHoursDrafts(prev => ({
+                                          ...prev,
+                                          [r.id]: r.guaranteeHours ? String(r.guaranteeHours) : ''
+                                        }));
+                                      }}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        setGuaranteeHoursDrafts(prev => ({ ...prev, [r.id]: raw }));
+                                        const parsed = raw.trim() === '' ? 0 : Math.max(0, Number(raw) || 0);
+                                        handleUpdateRow(r.id, { guaranteeHours: parsed }, { immediate: false });
+                                      }}
+                                      onBlur={() => {
+                                        focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                        setGuaranteeHoursDrafts(prev => {
+                                          const next = { ...prev };
+                                          delete next[r.id];
+                                          return next;
+                                        });
+                                        flushCloudSync();
+                                      }}
+                                      className="w-12 px-1 py-0.5 text-right font-mono font-bold bg-white focus:bg-white border border-slate-300 focus:border-teal-500 rounded text-slate-900 focus:outline-hidden"
+                                      placeholder="28"
+                                      title="Hours covered by the weekly guarantee"
+                                    />
+                                    <select
+                                      value={r.guaranteeBasis === 'ACTUAL' ? 'ACTUAL' : 'FLAGGED'}
+                                      onChange={(e) =>
+                                        handleUpdateRow(
+                                          r.id,
+                                          { guaranteeBasis: e.target.value as 'FLAGGED' | 'ACTUAL' },
+                                          { immediate: true }
+                                        )
+                                      }
+                                      title="Choose whether the guarantee threshold is measured on Flagged Hours or Actual Clock Hours"
+                                      className="px-1 py-0.5 text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-300 rounded cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-teal-500"
+                                    >
+                                      <option value="FLAGGED">flag</option>
+                                      <option value="ACTUAL">act</option>
+                                    </select>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1">
+                                    <span className="text-teal-700 text-[10px] font-bold">Over: $</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={
+                                        flagRateDrafts[r.id] !== undefined
+                                          ? flagRateDrafts[r.id]
+                                          : (r.flagRate ? String(r.flagRate) : '')
+                                      }
+                                      onFocus={() => {
+                                        focusedInputsRef.current += 1;
+                                        setFlagRateDrafts(prev => ({
+                                          ...prev,
+                                          [r.id]: r.flagRate ? String(r.flagRate) : ''
+                                        }));
+                                      }}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        setFlagRateDrafts(prev => ({ ...prev, [r.id]: raw }));
+                                        const parsed = raw.trim() === '' ? 0 : Math.max(0, Number(raw) || 0);
+                                        handleUpdateRow(r.id, { flagRate: parsed }, { immediate: false });
+                                      }}
+                                      onBlur={() => {
+                                        focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                        setFlagRateDrafts(prev => {
+                                          const next = { ...prev };
+                                          delete next[r.id];
+                                          return next;
+                                        });
+                                        flushCloudSync();
+                                      }}
+                                      className="w-16 px-1.5 py-0.5 text-right font-mono font-bold bg-teal-50/80 focus:bg-white border border-teal-300 focus:border-teal-500 rounded text-teal-900 focus:outline-hidden"
+                                      placeholder="40"
+                                      title="Rate paid per hour above the guarantee threshold"
+                                    />
+                                    <span className="text-[10px] text-teal-700 font-bold">/hr</span>
+                                  </div>
+                                </div>
                               ) : (
                                 <div className="flex items-center justify-end gap-1">
                                   <span className="text-slate-400 text-xs">$</span>
@@ -1242,6 +1391,15 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                             {/* Total Pay ($ Computed) */}
                             <td className="py-1.5 px-3 text-right font-mono font-bold text-rose-700 text-xs min-w-[95px]">
                               <div>{formatCurrency(r.totalPay)}</div>
+                              {isGuaranteePlusFlag && (() => {
+                                const basisHrs = r.guaranteeBasis === 'ACTUAL' ? r.actualHours : r.flaggedHours;
+                                const thresh = Number(r.guaranteeHours) || 0;
+                                return basisHrs > thresh ? (
+                                  <div className="text-[10px] font-semibold text-teal-700">
+                                    +{(basisHrs - thresh).toFixed(1)}h over
+                                  </div>
+                                ) : null;
+                              })()}
                               {r.holidayPtoPay > 0 && (
                                 <div className="text-[10px] font-semibold text-amber-700">
                                   incl. {formatCurrency(r.holidayPtoPay)} hol
@@ -1389,6 +1547,8 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <span><strong>HOURLY:</strong> Actual Hrs × Pay Rate (1.5x OT after 40h)</span>
                   <span>•</span>
                   <span><strong>HR+FLAG:</strong> (Actual Hrs × Base Rate) + (Flagged Hrs × Flag Rate)</span>
+                  <span>•</span>
+                  <span><strong>GUAR+FLAG:</strong> Weekly Guarantee + (Flagged or Actual Hrs over Threshold × Over Rate)</span>
                   <span>•</span>
                   <span><strong>SALARY:</strong> Fixed Weekly Base Pay</span>
                 </div>
@@ -1790,10 +1950,15 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             emp.payType === 'SALARY' ? 'bg-purple-100 text-purple-800' :
                             emp.payType === 'HOURLY_PLUS_FLAG' ? 'bg-indigo-100 text-indigo-800' :
+                            emp.payType === 'GUARANTEE_PLUS_FLAG' ? 'bg-teal-100 text-teal-800' :
                             emp.payType === 'FLAT_RATE' ? 'bg-blue-100 text-blue-800' :
                             'bg-emerald-100 text-emerald-800'
                           }`}>
-                            {emp.payType === 'HOURLY_PLUS_FLAG' ? 'HR+FLAG' : emp.payType.replace('_', ' ')}
+                            {emp.payType === 'HOURLY_PLUS_FLAG'
+                              ? 'HR+FLAG'
+                              : emp.payType === 'GUARANTEE_PLUS_FLAG'
+                              ? 'GUAR+FLAG'
+                              : emp.payType.replace('_', ' ')}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-center font-mono text-slate-600">
@@ -1899,12 +2064,22 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   return (
                     <tr key={r.id}>
                       <td className="p-2 font-bold">{comp.name}</td>
-                      <td className="p-2">{comp.payType}</td>
+                      <td className="p-2">
+                        {comp.payType === 'HOURLY_PLUS_FLAG'
+                          ? 'HR+FLAG'
+                          : comp.payType === 'GUARANTEE_PLUS_FLAG'
+                          ? 'GUAR+FLAG'
+                          : comp.payType}
+                      </td>
                       <td className="p-2 text-right font-mono">{comp.actualHours > 0 ? comp.actualHours.toFixed(1) : ''}</td>
                       <td className="p-2 text-right font-mono font-bold">{comp.flaggedHours > 0 ? comp.flaggedHours.toFixed(1) : ''}</td>
                       <td className="p-2 text-right font-mono">{comp.holidayPtoHours > 0 ? comp.holidayPtoHours.toFixed(1) : ''}</td>
                       <td className="p-2 text-right font-mono">{comp.efficiencyPct.toFixed(1)}%</td>
-                      <td className="p-2 text-right font-mono">${comp.payRate.toFixed(2)}</td>
+                      <td className="p-2 text-right font-mono">
+                        {comp.payType === 'GUARANTEE_PLUS_FLAG'
+                          ? `$${comp.payRate.toFixed(0)}/${Number(comp.guaranteeHours) || 0}h ${comp.guaranteeBasis === 'ACTUAL' ? 'act' : 'flag'} +$${(comp.flagRate || 0).toFixed(2)}`
+                          : `$${comp.payRate.toFixed(2)}`}
+                      </td>
                       <td className="p-2 text-right font-mono">{formatCurrency(comp.totalPay)}</td>
                       <td className="p-2 text-right font-mono">{formatCurrency(comp.totalRevenue)}</td>
                       <td className="p-2 text-right font-mono font-bold">{formatCurrency(comp.grossProfit)} ({comp.grossProfitPct.toFixed(1)}%)</td>

@@ -65,9 +65,24 @@ export function computeEmployeeRow(
     const flagRate = Number(row.flagRate) || 0;
     const flagPay = flaggedHours * flagRate;
     workedPay = hourlyBasePay + flagPay;
+  } else if (row.payType === 'GUARANTEE_PLUS_FLAG') {
+    // Weekly Guarantee up to guaranteeHours (Flagged or Actual, default Flagged), then flagRate $/hr for every hour over guaranteeHours.
+    // Holiday/PTO hours do NOT count toward hitting the guarantee threshold.
+    const guaranteeHours = Math.max(0, Number(row.guaranteeHours) || 0);
+    const basisHours = row.guaranteeBasis === 'ACTUAL' ? actualHours : flaggedHours;
+    const overHours = Math.max(0, basisHours - guaranteeHours);
+    const overRate = Number(row.flagRate) || 0;
+    workedPay = payRate + (overHours * overRate);
   }
 
-  const holidayPtoPay = row.payType === 'SALARY' ? 0 : holidayPtoHours * payRate;
+  let holidayHourlyRate = payRate;
+  if (row.payType === 'SALARY') {
+    holidayHourlyRate = 0;
+  } else if (row.payType === 'GUARANTEE_PLUS_FLAG') {
+    const guaranteeHours = Math.max(0, Number(row.guaranteeHours) || 0);
+    holidayHourlyRate = guaranteeHours > 0 ? payRate / guaranteeHours : (Number(row.flagRate) || 0);
+  }
+  const holidayPtoPay = holidayPtoHours * holidayHourlyRate;
   const totalPay = workedPay + holidayPtoPay;
 
   // 3. Labor Sales: Direct user input (with fallback if opening older saved data)
@@ -406,10 +421,18 @@ export function exportWeekToCSV(week: ProfitabilityWeek): string {
   lines.push(headers.map(h => `"${h}"`).join(','));
 
   computedRows.forEach(r => {
-    const payTypeStr = r.payType === 'HOURLY_PLUS_FLAG' ? 'HOURLY + FLAG' : r.payType;
-    const rateStr = r.payType === 'HOURLY_PLUS_FLAG' 
-      ? `$${r.payRate.toFixed(2)}/hr + $${(r.flagRate || 0).toFixed(2)}/flag` 
-      : `$${r.payRate.toFixed(2)}`;
+    const payTypeStr =
+      r.payType === 'HOURLY_PLUS_FLAG'
+        ? 'HR+FLAG'
+        : r.payType === 'GUARANTEE_PLUS_FLAG'
+        ? 'GUAR+FLAG'
+        : r.payType;
+    const rateStr =
+      r.payType === 'HOURLY_PLUS_FLAG'
+        ? `$${r.payRate.toFixed(2)}/hr + $${(r.flagRate || 0).toFixed(2)}/flag`
+        : r.payType === 'GUARANTEE_PLUS_FLAG'
+        ? `$${r.payRate.toFixed(2)} guar (${Number(r.guaranteeHours) || 0}h ${r.guaranteeBasis === 'ACTUAL' ? 'act' : 'flag'}) + $${(r.flagRate || 0).toFixed(2)}/hr over`
+        : `$${r.payRate.toFixed(2)}`;
 
     const rowData = [
       r.name,
@@ -627,6 +650,8 @@ export function ensureMasterRosterOnAllWeeks(weeksList: ProfitabilityWeek[]): Pr
           holidayPtoHours: 0,
           payRate: Number(m.payRate) || 30.0,
           ...(m.flagRate !== undefined ? { flagRate: Number(m.flagRate) || 0 } : {}),
+          ...(m.guaranteeHours !== undefined ? { guaranteeHours: Number(m.guaranteeHours) || 0 } : {}),
+          ...(m.guaranteeBasis ? { guaranteeBasis: m.guaranteeBasis } : {}),
           overtimeMultiplier: Number(m.overtimeMultiplier) || 1.5,
           laborSales: 0.0,
           grossProfit: 0.0,
@@ -667,6 +692,8 @@ export function rolloverRosterToNewWeek(
     holidayPtoHours: 0,
     payRate: Number(r.payRate) || 0,
     ...(r.flagRate !== undefined ? { flagRate: Number(r.flagRate) || 0 } : {}),
+    ...(r.guaranteeHours !== undefined ? { guaranteeHours: Number(r.guaranteeHours) || 0 } : {}),
+    ...(r.guaranteeBasis ? { guaranteeBasis: r.guaranteeBasis } : {}),
     overtimeMultiplier: Number(r.overtimeMultiplier) || 1.5,
     laborSales: 0.0,
     grossProfit: 0.0,

@@ -1,4 +1,4 @@
-export type EmployeePayType = 'SALARY' | 'FLAT_RATE' | 'HOURLY' | 'HOURLY_PLUS_FLAG';
+export type EmployeePayType = 'SALARY' | 'FLAT_RATE' | 'HOURLY' | 'HOURLY_PLUS_FLAG' | 'GUARANTEE_PLUS_FLAG';
 
 export interface EmployeeProfitabilityRow {
   id: string;
@@ -8,8 +8,10 @@ export interface EmployeeProfitabilityRow {
   actualHours: number; // Clocked attendance hours worked in shop (e.g., 32.0 or 40.0)
   flaggedHours: number; // Flat-rate / billable hours produced (e.g., 52.5)
   holidayPtoHours?: number; // Paid Holiday / PTO / Vacation hours (paid straight time, excluded from Efficiency % & OT)
-  payRate: number; // $/hr for Hourly/Flat-rate, or Weekly Fixed $ for Salary, or Base $/hr for HOURLY_PLUS_FLAG
-  flagRate?: number; // Optional $/flag hr bonus rate when payType is HOURLY_PLUS_FLAG
+  payRate: number; // $/hr for Hourly/Flat-rate, Weekly Fixed $ for Salary, Base $/hr for HOURLY_PLUS_FLAG, or Weekly Guarantee $ for GUARANTEE_PLUS_FLAG
+  flagRate?: number; // Optional $/flag hr bonus rate (HOURLY_PLUS_FLAG) or $/hr over guarantee threshold (GUARANTEE_PLUS_FLAG)
+  guaranteeHours?: number; // Hour threshold covered by weekly guarantee (GUARANTEE_PLUS_FLAG, e.g., 28 or 40)
+  guaranteeBasis?: 'FLAGGED' | 'ACTUAL'; // Whether guarantee threshold applies to Flagged Hrs (default) or Actual Clock Hrs
   laborSales: number; // Direct user input: Labor Sales in dollars (e.g. 5200.00)
   grossProfit: number; // Direct user input: Gross Profit in dollars (e.g. 3850.00)
   manualNetProfit?: number; // Optional user override for Net Profit in dollars
