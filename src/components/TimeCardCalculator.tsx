@@ -38,7 +38,8 @@ import { DailySalesRecord } from '../types/dailySales';
 import {
   syncTechTimeCardsToCloud,
   subscribeToTechTimeCards,
-  syncDailySalesToCloud
+  syncDailySalesToCloud,
+  subscribeToProfitabilityWeeks
 } from '../lib/firestoreSync';
 
 const STORAGE_KEY_DAILY_SALES = 'dealership_daily_sales_records_v1';
@@ -168,10 +169,27 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     [selectedWeekStart]
   );
 
+  // Live Profitability Ledger roster (keeps authoritative full names across devices)
+  const [ledgerTechNames, setLedgerTechNames] = useState<string[] | undefined>(undefined);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToProfitabilityWeeks((cloudWeeks) => {
+      if (cloudWeeks && Array.isArray(cloudWeeks) && cloudWeeks[0]?.rows) {
+        const names = cloudWeeks[0].rows
+          .map(r => (r?.name || '').trim())
+          .filter(Boolean);
+        if (names.length > 0) {
+          setLedgerTechNames(names);
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
   // Technician roster
   const techRoster = useMemo(
-    () => buildTimeCardTechnicianRoster(users, cards, customTechNames),
-    [users, cards, customTechNames]
+    () => buildTimeCardTechnicianRoster(users, cards, customTechNames, ledgerTechNames),
+    [users, cards, customTechNames, ledgerTechNames]
   );
 
   const [selectedTechName, setSelectedTechName] = useState<string>(() => techRoster[0] || 'Technician 1');

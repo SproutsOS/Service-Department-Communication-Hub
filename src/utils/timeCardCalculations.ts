@@ -264,16 +264,75 @@ export function computeDailyTimeCardAggregates(
   return result;
 }
 
+const NICKNAME_MAP: Record<string, string[]> = {
+  donnie: ['donald'],
+  donald: ['donnie'],
+  matt: ['matthew'],
+  matthew: ['matt'],
+  dan: ['daniel', 'dane'],
+  mike: ['michael'],
+  chris: ['christopher'],
+  bill: ['william'],
+  will: ['william'],
+  bob: ['robert'],
+  rob: ['robert'],
+  jim: ['james'],
+  joe: ['joseph'],
+  tom: ['thomas'],
+  dave: ['david'],
+  steve: ['steven', 'stephen'],
+  tony: ['anthony'],
+  ben: ['benjamin'],
+  sam: ['samuel'],
+  alex: ['alexander'],
+  josh: ['joshua'],
+  zach: ['zachary'],
+};
+
+const SHORT_LOGIN_ALIASES = new Set([
+  'branson',
+  'donnie',
+  'ronnie',
+  'jacob',
+  'jesse',
+  'matt',
+  'montana',
+  'greg',
+  'amy',
+  'sammy',
+]);
+
+function isDuplicateOfExistingTech(candidateName: string, existingKeys: string[]): boolean {
+  const clean = normalizeTechKey(candidateName);
+  if (!clean) return true;
+  if (existingKeys.includes(clean)) return true;
+
+  const candidateFirst = clean.split(' ')[0];
+  if (SHORT_LOGIN_ALIASES.has(clean)) return true;
+
+  for (const existing of existingKeys) {
+    const existingFirst = existing.split(' ')[0];
+    // Same first name (e.g. "BRANSON" vs "BRANSON ONEAL", "Jacob" vs "JACOB MOONEY")
+    if (candidateFirst === existingFirst) return true;
+    // Known nickname match against existing first name (e.g. "Donnie" vs "DONALD INGRAM", "Matt" vs "MATTHEW JOHNSON")
+    const alts = NICKNAME_MAP[candidateFirst] || [];
+    if (alts.includes(existingFirst)) return true;
+  }
+  return false;
+}
+
 /**
  * Builds the deduplicated list of technicians from the active Profitability Ledger roster,
- * active staff Technicians, custom Time Card techs, and any techs already stored on time cards.
+ * custom Time Card techs, any techs already stored on time cards, and non-duplicate Staff Technicians.
  */
 export function buildTimeCardTechnicianRoster(
   users: User[],
   existingCards: TechTimeCardEntry[],
-  customTechNames: string[] = []
+  customTechNames: string[] = [],
+  ledgerTechNames?: string[]
 ): string[] {
   const seen = new Map<string, string>();
+  let hasLedgerRoster = false;
 
   const addName = (rawName: string) => {
     const clean = (rawName || '').trim();
@@ -285,38 +344,54 @@ export function buildTimeCardTechnicianRoster(
     }
   };
 
-  // 1. Check active Profitability Ledger week roster in localStorage first
-  try {
-    const ledgerRaw = localStorage.getItem('dealership_employee_profitability_weeks_v5_techs_only');
-    if (ledgerRaw) {
-      const weeks = JSON.parse(ledgerRaw);
-      if (Array.isArray(weeks) && weeks[0] && Array.isArray(weeks[0].rows)) {
-        weeks[0].rows.forEach((r: { name?: string }) => {
-          if (r?.name) addName(r.name);
-        });
+  // 1. Live or cached Profitability Ledger active roster (primary authoritative full names)
+  if (Array.isArray(ledgerTechNames) && ledgerTechNames.length > 0) {
+    ledgerTechNames.forEach(name => {
+      if (name) {
+        addName(name);
+        hasLedgerRoster = true;
       }
+    });
+  } else {
+    try {
+      const ledgerRaw = localStorage.getItem('dealership_employee_profitability_weeks_v5_techs_only');
+      if (ledgerRaw) {
+        const weeks = JSON.parse(ledgerRaw);
+        if (Array.isArray(weeks) && weeks[0] && Array.isArray(weeks[0].rows) && weeks[0].rows.length > 0) {
+          weeks[0].rows.forEach((r: { name?: string }) => {
+            if (r?.name) {
+              addName(r.name);
+              hasLedgerRoster = true;
+            }
+          });
+        }
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
-  // 2. Fallback/baseline manual technicians if none loaded
-  if (seen.size === 0) {
+  // 2. Fallback/baseline manual technicians if no ledger roster loaded
+  if (!hasLedgerRoster && seen.size === 0) {
     INITIAL_MANUAL_TECHNICIANS.forEach(t => addName(t.name));
   }
 
-  // 3. Active Technician users from Staff Management
-  (users || []).forEach(u => {
-    if (u.role === 'TECHNICIAN' && !u.isDeactivated) {
-      addName(u.name);
-    }
-  });
-
-  // 4. Custom technicians added directly inside Time Card Calculator
+  // 3. Custom technicians added directly inside Time Card Calculator
   customTechNames.forEach(addName);
 
-  // 5. Any technicians who already have saved time cards
+  // 4. Any technicians who already have saved time cards
   (existingCards || []).forEach(c => addName(c.techName));
+
+  // 5. Active Technician users from Staff Management ONLY if they aren't short/nickname duplicates of existing techs
+  const existingKeys = Array.from(seen.keys());
+  (users || []).forEach(u => {
+    if (u.role === 'TECHNICIAN' && !u.isDeactivated) {
+      if (!isDuplicateOfExistingTech(u.name, existingKeys)) {
+        addName(u.name);
+        existingKeys.push(normalizeTechKey(u.name));
+      }
+    }
+  });
 
   return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
 }
