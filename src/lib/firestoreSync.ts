@@ -531,6 +531,56 @@ export async function updateManagerSpreadsheetRowInCloud(
   }
 }
 
+/**
+ * Atomically prepends a newly created RO entry into settings/shop.managerROPartsSpreadsheet
+ * if an entry with the same RO# does not already exist.
+ */
+export async function addManagerSpreadsheetRowInCloud(
+  newRow: Record<string, any>
+): Promise<boolean> {
+  try {
+    const docRef = doc(db, SETTINGS_COL, SHOP_SETTINGS_DOC);
+    const now = new Date().toISOString();
+    const targetRoNorm = String(newRow?.roNumber || '').trim().toLowerCase();
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      const data = snap.exists() ? (snap.data() as ShopSettings) : null;
+      const existingRows = Array.isArray(data?.managerROPartsSpreadsheet)
+        ? data.managerROPartsSpreadsheet
+        : [];
+
+      if (
+        targetRoNorm &&
+        existingRows.some(
+          (r: any) => String(r?.roNumber || '').trim().toLowerCase() === targetRoNorm
+        )
+      ) {
+        return;
+      }
+
+      const cleanRow = sanitizeForFirestore({
+        ...newRow,
+        createdAt: newRow.createdAt || now,
+        updatedAt: now,
+      });
+
+      tx.set(
+        docRef,
+        sanitizeForFirestore({
+          managerROPartsSpreadsheet: [cleanRow, ...existingRows],
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${SETTINGS_COL}/${SHOP_SETTINGS_DOC}`);
+    return false;
+  }
+}
+
 // Clear all repair orders
 export async function clearAllROsFromFirestore() {
   try {

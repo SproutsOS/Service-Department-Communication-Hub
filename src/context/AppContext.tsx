@@ -47,6 +47,7 @@ import {
   RecallWaitingEntry,
   InternalExtensionEntry
 } from '../types';
+import { ManagerSpreadsheetRow } from '../types/managerSpreadsheet';
 import { DEFAULT_INSPECTION_CHECKLIST } from '../data/defaultInspectionChecklist';
 import { getInitialStaffLeaveEntries } from '../data/defaultStaffLeave';
 import { getInitialServiceAppointments } from '../data/defaultAppointments';
@@ -98,6 +99,7 @@ import {
   markNotificationReadDoc,
   markAllNotificationsReadDocs,
   syncShopSettings,
+  addManagerSpreadsheetRowInCloud,
   clearAllROsFromFirestore,
   resetAllDataToCleanSlate,
   seedInitialDataIfEmpty,
@@ -3320,6 +3322,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setRepairOrders(prev => [newRO, ...prev]);
     syncRepairOrder(newRO);
+
+    // Auto-populate Service Manager Master RO & Parts Log
+    try {
+      const roDateStr = now.split('T')[0];
+      const masterLogRow: ManagerSpreadsheetRow = {
+        id: `mgr_log_${newRO.id}_${Date.now()}`,
+        roNumber: String(newRO.id),
+        roDate: roDateStr,
+        customerName: newRO.customerName || 'Customer',
+        vin:
+          (newRO.vehicle?.vin || '').trim() ||
+          `${newRO.vehicle?.year || ''} ${newRO.vehicle?.make || ''} ${newRO.vehicle?.model || ''}`.trim(),
+        assignedTechId: newRO.techId || '',
+        assignedTechName: newRO.techName || 'Unassigned',
+        status: newRO.techId ? 'In Diag' : 'Dispatched',
+        partNumber: '',
+        partDescription: '',
+        orderDate: roDateStr,
+        originalEta: '',
+        currentEta: '',
+        etaHistory: [],
+        isPartsIn: false,
+        isAdvisorNotified: false,
+        parts: [],
+        notes:
+          cleanConcernsList.length > 1
+            ? cleanConcernsList.map((c, idx) => `${idx + 1}. ${c}`).join(' | ')
+            : primaryConcernText,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      try {
+        const storageKey = 'dealership_service_manager_ro_parts_spreadsheet_v2';
+        const existingRaw = localStorage.getItem(storageKey);
+        const existingLocal: ManagerSpreadsheetRow[] = existingRaw ? JSON.parse(existingRaw) : [];
+        const roKey = String(newRO.id).trim().toLowerCase();
+        if (
+          Array.isArray(existingLocal) &&
+          !existingLocal.some(r => String(r?.roNumber || '').trim().toLowerCase() === roKey)
+        ) {
+          localStorage.setItem(storageKey, JSON.stringify([masterLogRow, ...existingLocal]));
+        }
+      } catch {
+        // ignore localStorage write errors
+      }
+
+      addManagerSpreadsheetRowInCloud(masterLogRow);
+    } catch {
+      // ignore master log sync errors
+    }
 
     // Automatically persist customer in cloud database for future visits
     try {
