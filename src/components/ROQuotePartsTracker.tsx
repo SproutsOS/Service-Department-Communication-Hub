@@ -120,9 +120,11 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
   const editPartDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const [partAutoSaveStatus, setPartAutoSaveStatus] = useState<Record<string, 'saving' | 'saved'>>({});
 
-  // Three C's local state per line index
+  // Three C's & Labor Hours local state per line index
   const [localCauses, setLocalCauses] = useState<Record<number, string>>({});
   const [localCorrections, setLocalCorrections] = useState<Record<number, string>>({});
+  const [localLaborHours, setLocalLaborHours] = useState<Record<number, string>>({});
+  const focusedLaborIdxRef = useRef<number | null>(null);
   const [saveStatus, setSaveStatus] = useState<Record<string, 'saved' | 'saving'>>({});
   const debounceTimersRef = useRef<Record<string, NodeJS.Timeout>>({});
 
@@ -135,7 +137,7 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
   const [newJobConcern, setNewJobConcern] = useState<string>('');
   const [newJobPayType, setNewJobPayType] = useState<ConcernPayType>('CUSTOMER_PAY');
   const [newJobTechId, setNewJobTechId] = useState<string>(ro.techId || '');
-  const [newJobHours, setNewJobHours] = useState<string>('1.0');
+  const [newJobHours, setNewJobHours] = useState<string>('');
   const [newJobCause, setNewJobCause] = useState<string>('');
   const [newJobCorrection, setNewJobCorrection] = useState<string>('');
 
@@ -511,7 +513,7 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
     if (!newJobConcern.trim()) return;
 
     const assignedTech = technicians.find(t => t.id === newJobTechId);
-    const hoursNum = Math.max(0, parseFloat(newJobHours) || 1.0);
+    const hoursNum = Math.max(0, parseFloat(newJobHours) || 0);
 
     addRepairOrderConcern(
       ro.id,
@@ -544,7 +546,7 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
 
     // Reset state & close
     setNewJobConcern('');
-    setNewJobHours('1.0');
+    setNewJobHours('');
     setNewJobCause('');
     setNewJobCorrection('');
     setIsAddingJob(false);
@@ -942,6 +944,7 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
                     type="number"
                     step="0.1"
                     min="0"
+                    placeholder="0.0"
                     value={newJobHours}
                     onChange={(e) => setNewJobHours(e.target.value)}
                     className="w-full text-xs font-bold p-2 bg-white border border-slate-300 rounded-lg focus:border-blue-600 focus:outline-none"
@@ -1016,9 +1019,12 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
         {concerns.map((concernText, cIdx) => {
           const lineNum = cIdx + 1;
           const lineLaborItem = quote?.laborItems?.find(l => (l.roLineNumber || 1) === lineNum);
-          const lineLaborHours = lineLaborItem?.laborHours !== undefined 
-            ? lineLaborItem.laborHours 
-            : (cIdx === 0 && quote?.totalLaborHours ? quote.totalLaborHours : 1.0);
+          const lineLaborHours = lineLaborItem?.laborHours !== undefined
+            ? (Number(lineLaborItem.laborHours) || 0)
+            : (cIdx === 0 && quote?.totalLaborHours ? (Number(quote.totalLaborHours) || 0) : 0);
+          const laborInputVal = focusedLaborIdxRef.current === cIdx
+            ? (localLaborHours[cIdx] ?? '')
+            : (lineLaborHours > 0 ? String(lineLaborHours) : '');
           
           const linePayType: ConcernPayType = (ro.concernPayTypes && ro.concernPayTypes[cIdx]) || lineLaborItem?.payType || 'CUSTOMER_PAY';
           const lineLaborRate = PAY_TYPE_RATES[linePayType] || lineLaborItem?.hourlyRate || (quote?.defaultLaborRate || 165.00);
@@ -1113,8 +1119,28 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
                         type="number"
                         step="0.1"
                         min="0"
-                        value={lineLaborHours}
-                        onChange={(e) => handleLaborHoursChange(cIdx, e.target.value)}
+                        placeholder="0.0"
+                        value={laborInputVal}
+                        onFocus={() => {
+                          focusedLaborIdxRef.current = cIdx;
+                          setLocalLaborHours(prev => ({
+                            ...prev,
+                            [cIdx]: lineLaborHours > 0 ? String(lineLaborHours) : ''
+                          }));
+                        }}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setLocalLaborHours(prev => ({ ...prev, [cIdx]: raw }));
+                          handleLaborHoursChange(cIdx, raw);
+                        }}
+                        onBlur={() => {
+                          focusedLaborIdxRef.current = null;
+                          setLocalLaborHours(prev => {
+                            const next = { ...prev };
+                            delete next[cIdx];
+                            return next;
+                          });
+                        }}
                         className="w-14 text-xs font-mono font-black text-center text-slate-900 border-b border-slate-400 focus:border-blue-600 focus:outline-none bg-transparent"
                         title="Edit Labor Hours"
                       />
@@ -1269,28 +1295,12 @@ export const ROQuotePartsTracker: React.FC<ROQuotePartsTrackerProps> = ({
                       <Check className="w-2.5 h-2.5 text-emerald-600" /> Auto-Save Active
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleStartInlineAdd(lineNum)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 cursor-pointer transition-colors"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add Part</span>
-                  </button>
                 </div>
 
                 {lineParts.length === 0 && inlineAddingLineNum !== lineNum ? (
-                  <div className="py-5 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300 text-xs text-slate-500 space-y-1.5">
+                  <div className="py-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300 text-xs text-slate-500 space-y-1">
                     <p className="font-semibold text-slate-700">No parts assigned to Line {lineNum} yet</p>
-                    <p className="text-[11px]">Click <strong>"+ Add Part"</strong> to enter the Part Number, Description, Qty, and Price directly on this screen.</p>
-                    <button
-                      type="button"
-                      onClick={() => handleStartInlineAdd(lineNum)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer transition-colors mt-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>+ Add Part Now</span>
-                    </button>
+                    <p className="text-[11px]">Use <strong>+ Add Part</strong> at the top of this line to add parts.</p>
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
