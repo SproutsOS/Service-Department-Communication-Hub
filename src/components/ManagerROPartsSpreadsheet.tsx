@@ -28,12 +28,18 @@ import {
   CheckSquare,
   Flag,
   MessageSquareText,
-  Sparkles
+  Sparkles,
+  FileWarning,
+  GitCompare
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ManagerSpreadsheetRow, ManagerLogStatus, EtaHistoryEntry, ManagerSubPartItem } from '../types/managerSpreadsheet';
 import { ManagerNotepadModal } from './ManagerNotepadModal';
 import { CauseCorrectionStoryBox } from './CauseCorrectionStoryBox';
+import { MissingOpenROsPrintModal } from './MissingOpenROsPrintModal';
+import { ReynoldsComparisonModal } from './ReynoldsComparisonModal';
+import { ReynoldsReportRow } from '../utils/reynoldsComparison';
+import { MissingOpenROAuditItem, MISSING_OPEN_ROS_DEC07 } from '../data/openRosAuditDec07';
 import { printIsolatedDocument } from '../utils/printUtils';
 import { 
   syncShopSettings, 
@@ -121,6 +127,8 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
   const { repairOrders, users, setSelectedRO, currentUser } = useApp();
 
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
+  const [isMissingAuditOpen, setIsMissingAuditOpen] = useState(false);
+  const [isReynoldsCompareOpen, setIsReynoldsCompareOpen] = useState(false);
   const [storyModalRowId, setStoryModalRowId] = useState<string | null>(null);
 
   const technicians = useMemo(() => {
@@ -519,6 +527,110 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
     saveRows([newRow, ...rows]);
     setExpandedRowIds(prev => new Set([...prev, newRow.id]));
     triggerToast('Added new custom RO log entry');
+  };
+
+  const stillMissingAuditCount = useMemo(() => {
+    const existingSet = new Set(rows.map(r => (r.roNumber || '').trim().toLowerCase()).filter(Boolean));
+    return MISSING_OPEN_ROS_DEC07.filter(item => !existingSet.has(item.roNumber.trim().toLowerCase())).length;
+  }, [rows]);
+
+  const handleAddFromMissingAudit = (item: MissingOpenROAuditItem) => {
+    const normRo = item.roNumber.trim().toLowerCase();
+    if (rows.some(r => (r.roNumber || '').trim().toLowerCase() === normRo)) {
+      triggerToast(`RO #${item.roNumber} is already in the Master Log`);
+      return;
+    }
+
+    const todayDt = new Date().toISOString().split('T')[0];
+    const newRow: ManagerSpreadsheetRow = {
+      id: `mgr_log_manual_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      roNumber: item.roNumber,
+      roDate: todayDt,
+      customerName: item.customerName,
+      vin: item.vin,
+      assignedTechId: '',
+      assignedTechName: 'Unassigned',
+      status: 'Dispatched',
+      partNumber: '',
+      partDescription: '',
+      orderDate: todayDt,
+      originalEta: '',
+      currentEta: '',
+      etaHistory: [],
+      isPartsIn: false,
+      isAdvisorNotified: false,
+      parts: [],
+      notes: item.auditNote ? `${item.make} (${item.cwi}) — ${item.auditNote}` : `${item.make} (${item.cwi})`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    recentlyAddedRowsRef.current.set(newRow.id, { row: newRow, addedAt: Date.now() });
+    saveRows([newRow, ...rows]);
+    triggerToast(`✓ Added RO #${item.roNumber} (${item.customerName}) to Master Log`);
+  };
+
+  const handleAddBulkFromReynolds = (items: ReynoldsReportRow[]) => {
+    const existingSet = new Set(
+      rows.map((r) => (r.roNumber || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const todayDt = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
+
+    const newRows: ManagerSpreadsheetRow[] = [];
+    items.forEach((item, idx) => {
+      const norm = item.roNumber.trim().toLowerCase();
+      if (!norm || existingSet.has(norm)) return;
+      existingSet.add(norm);
+
+      const newRow: ManagerSpreadsheetRow = {
+        id: `mgr_log_reynolds_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        roNumber: item.roNumber.trim(),
+        roDate: todayDt,
+        customerName: item.customerName || '',
+        vin: item.vin || '',
+        assignedTechId: '',
+        assignedTechName: 'Unassigned',
+        status: 'Dispatched',
+        partNumber: '',
+        partDescription: '',
+        orderDate: todayDt,
+        originalEta: '',
+        currentEta: '',
+        etaHistory: [],
+        isPartsIn: false,
+        isAdvisorNotified: false,
+        parts: [],
+        notes: [item.make, item.cwi ? `(${item.cwi})` : '', item.advisorCode ? `Adv ${item.advisorCode}` : '']
+          .filter(Boolean)
+          .join(' '),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      recentlyAddedRowsRef.current.set(newRow.id, { row: newRow, addedAt: Date.now() });
+      newRows.push(newRow);
+    });
+
+    if (newRows.length === 0) {
+      triggerToast('All selected Reynolds ROs are already in the Master Log');
+      return;
+    }
+
+    saveRows([...newRows, ...rows]);
+    triggerToast(`✓ Added ${newRows.length} RO${newRows.length === 1 ? '' : 's'} from Reynolds to Master Log`);
+  };
+
+  const handleRemoveRowDirect = (rowId: string, roNum: string) => {
+    recentlyDeletedRowIdsRef.current.set(rowId, Date.now());
+    recentlyAddedRowsRef.current.delete(rowId);
+    pendingRowPatchesRef.current.delete(rowId);
+    const timer = rowFlushTimersRef.current.get(rowId);
+    if (timer) {
+      clearTimeout(timer);
+      rowFlushTimersRef.current.delete(rowId);
+    }
+    saveRows(rows.filter((r) => r.id !== rowId));
+    triggerToast(`Removed RO #${roNum} from Master Log`);
   };
 
   // Add a sub-part line item to a row
@@ -1415,6 +1527,26 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsMissingAuditOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                title="View & print the 66 Open ROs from the 12/07/26 DMS report that were missing from the Master Log"
+              >
+                <FileWarning className="w-3.5 h-3.5" />
+                <span>Print Missing Open ROs ({stillMissingAuditCount})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsReynoldsCompareOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                title="Upload a Reynolds & Reynolds Open ROs PDF or CSV and compare live against the Hub"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>Compare Reynolds</span>
               </button>
             </div>
           </div>
@@ -2475,6 +2607,28 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
       <ManagerNotepadModal
         isOpen={isNotepadOpen}
         onClose={() => setIsNotepadOpen(false)}
+      />
+
+      {/* Printable Missing Open ROs Checklist Modal */}
+      <MissingOpenROsPrintModal
+        isOpen={isMissingAuditOpen}
+        onClose={() => setIsMissingAuditOpen(false)}
+        existingLogRows={rows}
+        onAddMissingRow={handleAddFromMissingAudit}
+      />
+
+      {/* Interactive Reynolds & Reynolds vs. Hub Comparison Modal */}
+      <ReynoldsComparisonModal
+        isOpen={isReynoldsCompareOpen}
+        onClose={() => setIsReynoldsCompareOpen(false)}
+        masterLogRows={rows}
+        repairOrders={repairOrders}
+        onAddMissingRows={handleAddBulkFromReynolds}
+        onFixRowRoNumber={(rowId, correctRoNumber) =>
+          handleUpdateField(rowId, { roNumber: correctRoNumber })
+        }
+        onMarkRowFinished={(rowId) => handleUpdateField(rowId, { status: 'Finished' })}
+        onRemoveHubRow={handleRemoveRowDirect}
       />
     </div>
   );

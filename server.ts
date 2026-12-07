@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { extractReynoldsReportFromBase64 } from './api/parse-reynolds-report';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +28,7 @@ interface GenerateStoryBody {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, hasApiKey: Boolean(process.env.GEMINI_API_KEY) });
@@ -221,6 +222,24 @@ async function startServer() {
       const friendly = extractFriendlyError(err);
       console.error('Error generating Cause & Correction:', err);
       res.status(friendly.status).json({ error: friendly.message });
+    }
+  });
+
+  app.post('/api/parse-reynolds-report', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { fileBase64?: string; mimeType?: string };
+    if (!body.fileBase64 || typeof body.fileBase64 !== 'string' || !body.mimeType || typeof body.mimeType !== 'string') {
+      res.status(400).json({ error: 'Missing fileBase64 or mimeType in request body.' });
+      return;
+    }
+
+    try {
+      const result = await extractReynoldsReportFromBase64(body.fileBase64, body.mimeType);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to parse Reynolds report.';
+      const status = msg.includes('Unsupported') || msg.includes('empty') ? 400 : msg.includes('too large') ? 413 : 500;
+      console.error('Error parsing Reynolds report:', err);
+      res.status(status).json({ error: msg });
     }
   });
 
