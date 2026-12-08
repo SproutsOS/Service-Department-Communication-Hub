@@ -316,6 +316,30 @@ export async function syncRepairOrder(ro: RepairOrder): Promise<boolean> {
   }
 }
 
+// Batch save multiple repair orders efficiently (chunks of 400)
+export async function batchSyncRepairOrders(ros: RepairOrder[]): Promise<number> {
+  if (!ros || ros.length === 0) return 0;
+  let syncedCount = 0;
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < ros.length; i += CHUNK_SIZE) {
+      const chunk = ros.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((ro) => {
+        const cleanRO = sanitizeForFirestore(ro);
+        const docRef = doc(db, REPAIR_ORDERS_COL, ro.id);
+        batch.set(docRef, cleanRO, { merge: true });
+      });
+      await batch.commit();
+      syncedCount += chunk.length;
+    }
+    return syncedCount;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, REPAIR_ORDERS_COL);
+    return syncedCount;
+  }
+}
+
 // Delete a repair order
 export async function deleteRepairOrderDoc(roId: string) {
   try {
@@ -485,6 +509,18 @@ export async function syncShopSettings(settings: Partial<ShopSettings>) {
     await setDoc(docRef, cleanSettings, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `${SETTINGS_COL}/${SHOP_SETTINGS_DOC}`);
+  }
+}
+
+// Fetch shop settings one-time from Firestore
+export async function fetchShopSettingsFromCloud(): Promise<ShopSettings | null> {
+  try {
+    const docRef = doc(db, SETTINGS_COL, SHOP_SETTINGS_DOC);
+    const snap = await getDoc(docRef);
+    return snap.exists() ? (snap.data() as ShopSettings) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `${SETTINGS_COL}/${SHOP_SETTINGS_DOC}`);
+    return null;
   }
 }
 

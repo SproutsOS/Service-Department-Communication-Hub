@@ -83,6 +83,7 @@ export const ManagerDashboard: React.FC = () => {
     openRecallWaitingModal,
     internalExtensions,
     openInternalExtensionModal,
+    restoreRepairOrdersFromMasterLog,
   } = useApp();
 
   const [selectedWorkloadTech, setSelectedWorkloadTech] = useState<User | null>(null);
@@ -90,7 +91,27 @@ export const ManagerDashboard: React.FC = () => {
   const [isPartsOnOrderModalOpen, setIsPartsOnOrderModalOpen] = useState(false);
   const [isDirectoriesMenuOpen, setIsDirectoriesMenuOpen] = useState(false);
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
+  const [isRestoringROs, setIsRestoringROs] = useState(false);
+  const [restoreFeedback, setRestoreFeedback] = useState<string | null>(null);
   const directoriesMenuRef = useRef<HTMLDivElement>(null);
+
+  const handleRestoreFromMasterLog = async () => {
+    if (isRestoringROs) return;
+    setIsRestoringROs(true);
+    setRestoreFeedback(null);
+    try {
+      const { restoredCount } = await restoreRepairOrdersFromMasterLog();
+      if (restoredCount > 0) {
+        setRestoreFeedback(`Restored ${restoredCount} repair order${restoredCount === 1 ? '' : 's'} from the Service Manager Master Log.`);
+      } else {
+        setRestoreFeedback('All Master Log repair orders are already on the Shop Board.');
+      }
+    } catch {
+      setRestoreFeedback('Could not restore repair orders. Please try again.');
+    } finally {
+      setIsRestoringROs(false);
+    }
+  };
 
   useEffect(() => {
     if (!isDirectoriesMenuOpen) return;
@@ -1329,15 +1350,34 @@ export const ManagerDashboard: React.FC = () => {
                       <div className="flex flex-col items-center justify-center gap-2.5">
                         <p className="text-base font-semibold text-slate-700">No repair orders match your criteria.</p>
                         {repairOrders.length === 0 ? (
-                          <div className="flex flex-col items-center gap-2 mt-1">
-                            <p className="text-sm text-slate-500 max-w-md">No open or active repair orders. All repair orders have been cleared.</p>
-                            <button
-                              onClick={() => setIsNewROModalOpen(true)}
-                              className="mt-1 inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              Create New RO
-                            </button>
+                          <div className="flex flex-col items-center gap-2.5 mt-1">
+                            <p className="text-sm text-slate-500 max-w-md">
+                              No open or active repair orders on the board right now. You can restore all active tickets from your Service Manager Master Log or create a new RO.
+                            </p>
+                            {restoreFeedback && (
+                              <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
+                                {restoreFeedback}
+                              </p>
+                            )}
+                            <div className="flex items-center gap-2.5 flex-wrap justify-center mt-1">
+                              <button
+                                type="button"
+                                onClick={handleRestoreFromMasterLog}
+                                disabled={isRestoringROs}
+                                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${isRestoringROs ? 'animate-spin' : ''}`} />
+                                <span>{isRestoringROs ? 'Restoring ROs...' : 'Restore ROs from Master Log'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsNewROModalOpen(true)}
+                                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Create New RO
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <p className="text-xs text-slate-400">Try adjusting your status filter, search query, or technician filters above.</p>
@@ -1521,15 +1561,34 @@ export const ManagerDashboard: React.FC = () => {
             <div className="p-12 text-center text-slate-500 flex flex-col items-center justify-center gap-2.5">
               <p className="text-base font-semibold text-slate-700">No repair orders match your criteria.</p>
               {repairOrders.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 mt-1">
-                  <p className="text-sm text-slate-500 max-w-md">No open or active repair orders. All repair orders have been cleared.</p>
-                  <button
-                    onClick={() => setIsNewROModalOpen(true)}
-                    className="mt-1 inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Create New RO
-                  </button>
+                <div className="flex flex-col items-center gap-2.5 mt-1">
+                  <p className="text-sm text-slate-500 max-w-md">
+                    No open or active repair orders on the board right now. You can restore all active tickets from your Service Manager Master Log or create a new RO.
+                  </p>
+                  {restoreFeedback && (
+                    <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
+                      {restoreFeedback}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2.5 flex-wrap justify-center mt-1">
+                    <button
+                      type="button"
+                      onClick={handleRestoreFromMasterLog}
+                      disabled={isRestoringROs}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRestoringROs ? 'animate-spin' : ''}`} />
+                      <span>{isRestoringROs ? 'Restoring ROs...' : 'Restore ROs from Master Log'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsNewROModalOpen(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Create New RO
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <p className="text-xs text-slate-400">Try adjusting your status filter, search query, or technician filters above.</p>

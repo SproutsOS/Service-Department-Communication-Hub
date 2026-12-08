@@ -124,12 +124,13 @@ interface ManagerROPartsSpreadsheetProps {
 export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps> = ({ 
   onBackToDashboard 
 }) => {
-  const { repairOrders, users, setSelectedRO, currentUser } = useApp();
+  const { repairOrders, users, setSelectedRO, currentUser, restoreRepairOrdersFromMasterLog } = useApp();
 
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
   const [isMissingAuditOpen, setIsMissingAuditOpen] = useState(false);
   const [isReynoldsCompareOpen, setIsReynoldsCompareOpen] = useState(false);
   const [storyModalRowId, setStoryModalRowId] = useState<string | null>(null);
+  const [isRestoringToBoard, setIsRestoringToBoard] = useState(false);
 
   const technicians = useMemo(() => {
     return users.filter(u => u.role === 'TECHNICIAN' && !u.isDeactivated);
@@ -1499,6 +1500,31 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
                 <RefreshCw className="w-3.5 h-3.5 text-purple-400" />
                 <span>Sync Active ROs</span>
               </button>
+
+              {rows.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isRestoringToBoard}
+                  onClick={async () => {
+                    setIsRestoringToBoard(true);
+                    try {
+                      const { restoredCount } = await restoreRepairOrdersFromMasterLog();
+                      if (restoredCount > 0) {
+                        triggerToast(`Restored ${restoredCount} RO${restoredCount === 1 ? '' : 's'} to the Shop Board`);
+                      } else {
+                        triggerToast('All Master Log ROs are already on the Shop Board');
+                      }
+                    } finally {
+                      setIsRestoringToBoard(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold transition-colors shadow-xs cursor-pointer"
+                  title="Restore any Master Log ROs missing from the main Shop Board"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRestoringToBoard ? 'animate-spin' : ''}`} />
+                  <span>{isRestoringToBoard ? 'Restoring...' : 'Push Missing to Shop Board'}</span>
+                </button>
+              )}
 
               <button
                 type="button"

@@ -99,11 +99,14 @@ import {
   markNotificationReadDoc,
   markAllNotificationsReadDocs,
   syncShopSettings,
+  fetchShopSettingsFromCloud,
+  batchSyncRepairOrders,
   addManagerSpreadsheetRowInCloud,
   clearAllROsFromFirestore,
   resetAllDataToCleanSlate,
   seedInitialDataIfEmpty,
 } from '../lib/firestoreSync';
+import { decodeVin, decodeVinOffline } from '../utils/vinDecoder';
 
 interface AppContextType {
   shopName: string;
@@ -479,6 +482,9 @@ interface AppContextType {
   verifyProfitLedgerPassword: (password: string) => boolean;
   requestOpenProfitLedger: () => void;
   lockProfitLedger: () => void;
+
+  // Recover ROs from Master RO & Parts Log if needed
+  restoreRepairOrdersFromMasterLog: () => Promise<{ restoredCount: number; skippedCount: number }>;
 }
 
 const STORAGE_KEY_PROFIT_LEDGER_PASSWORD = 'dealership_profit_ledger_password_v1';
@@ -614,21 +620,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return INITIAL_USERS[0];
   });
 
-  // Repair orders state - clean slate with zero open or archived ROs
+  // Repair orders state - load from cached local storage until Firestore real-time sync arrives
   const [repairOrders, setRepairOrders] = useState<RepairOrder[]>(() => {
     try {
-      const isPurged = localStorage.getItem(STORAGE_KEY_RO_PURGE_ALL) === 'true';
-      if (!isPurged) {
-        localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify([]));
-        localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify([]));
-        localStorage.setItem(STORAGE_KEY_WIPE_PERFORMED, 'true');
-        localStorage.setItem(STORAGE_KEY_RO_PURGE_ALL, 'true');
-        return [];
-      }
-      const isWiped = localStorage.getItem(STORAGE_KEY_WIPE_PERFORMED) === 'true';
-      if (isWiped) {
-        return [];
-      }
       const saved = localStorage.getItem(STORAGE_KEY_ROS);
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -1359,15 +1353,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return 'default';
   });
 
-  // Sync to local storage - only persist when non-empty to prevent accidental blank-outs
+  // Sync to local storage - only overwrite backup when non-empty to prevent accidental blank-outs
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(repairOrders || []));
-      localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify(repairOrders || []));
+      if (isCloudSynced || (repairOrders && repairOrders.length > 0)) {
+        localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(repairOrders || []));
+      }
+      if (repairOrders && repairOrders.length > 0) {
+        localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify(repairOrders));
+      }
     } catch {
       // ignore
     }
-  }, [repairOrders]);
+  }, [repairOrders, isCloudSynced]);
 
   useEffect(() => {
     try {
@@ -1390,23 +1388,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Automatically consolidate any legacy "Woolwine CDJR Inc" customer into "Woolwine CDJR"
     consolidateWoolwineAccounts();
 
-    // One-time purge of all open and archived ROs from Firestore and shop settings
-    const purgeFirestoreDone = localStorage.getItem('dealership_purge_firestore_ros_v1') === 'true';
-    if (!purgeFirestoreDone) {
-      clearAllROsFromFirestore().then(() => {
-        try {
-          localStorage.setItem('dealership_purge_firestore_ros_v1', 'true');
-        } catch {}
-      }).catch(err => {
-        console.warn('Error clearing Firestore repair orders:', err);
-      });
-      syncShopSettings({ cleanSlateInitialized: true, seededDemoData: false });
-    }
-
-    // Check if user has explicitly wiped to clean slate
+    // Seed initial data ONLY if Firestore is brand new and not marked cleanSlateInitialized
     const isWiped = localStorage.getItem(STORAGE_KEY_WIPE_PERFORMED) === 'true';
     if (!isWiped) {
-      // Seed initial data if Firestore is currently brand new
       seedInitialDataIfEmpty(INITIAL_USERS, INITIAL_REPAIR_ORDERS, shopName, INITIAL_CUSTOMERS);
     }
 
@@ -7891,6 +7875,264 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  const restoreRepairOrdersFromMasterLog = async (): Promise<{ restoredCount: number; skippedCount: number }> => {
+    const cloudSettings = await fetchShopSettingsFromCloud();
+    let masterRows: ManagerSpreadsheetRow[] = Array.isArray(cloudSettings?.managerROPartsSpreadsheet)
+      ? (cloudSettings!.managerROPartsSpreadsheet as ManagerSpreadsheetRow[])
+      : [];
+
+    if (masterRows.length === 0) {
+      try {
+        const localRaw = localStorage.getItem('dealership_service_manager_ro_parts_spreadsheet_v2');
+        if (localRaw) {
+          const parsed = JSON.parse(localRaw);
+          if (Array.isArray(parsed)) masterRows = parsed;
+        }
+      } catch {}
+    }
+
+    if (masterRows.length === 0) {
+      return { restoredCount: 0, skippedCount: 0 };
+    }
+
+    const existingExact = new Set(repairOrders.map(r => r.id.trim().toUpperCase()));
+    const existingDigits = new Set(
+      repairOrders.map(r => r.id.replace(/\D/g, '')).filter(d => d.length >= 3)
+    );
+
+    const mapLogStatusToROStatus = (logStatus?: string): ROStatus => {
+      switch (logStatus) {
+        case 'In Diag':
+          return 'IN_DIAG';
+        case 'Pending Customer Approval':
+        case 'Pending Warranty Approval':
+          return 'WAITING_FOR_APPROVAL';
+        case 'Waiting on Parts':
+          return 'PARTS_ORDERED';
+        case 'Parts In – Awaiting Tech':
+          return 'PARTS_IN_TO_TECH';
+        case 'In Repair':
+        case 'At Body Shop':
+          return 'REPAIR_IN_PROGRESS';
+        case 'Finished':
+        case 'Waiting on Payment':
+        case 'Waiting for Payment':
+          return 'READY_FOR_PICKUP';
+        default:
+          return 'WAITING_DIAGNOSTICS';
+      }
+    };
+
+    const defaultAdvisor =
+      (currentUser.role === 'SERVICE_ADVISOR' ? currentUser : undefined) ||
+      users.find(u => u.role === 'SERVICE_ADVISOR' && !u.isDeactivated) ||
+      currentUser;
+
+    const rowsToRestore: ManagerSpreadsheetRow[] = [];
+    let skippedCount = 0;
+
+    for (const row of masterRows) {
+      const roNum = String(row.roNumber || '').trim().toUpperCase();
+      if (!roNum) {
+        skippedCount++;
+        continue;
+      }
+      const digits = roNum.replace(/\D/g, '');
+      if (existingExact.has(roNum) || (digits.length >= 3 && existingDigits.has(digits))) {
+        skippedCount++;
+        continue;
+      }
+      existingExact.add(roNum);
+      if (digits.length >= 3) existingDigits.add(digits);
+      rowsToRestore.push(row);
+    }
+
+    if (rowsToRestore.length === 0) {
+      return { restoredCount: 0, skippedCount };
+    }
+
+    // Pre-decode any 17-char VINs not already matched in customers (batched with quick timeout)
+    const decodedByVin = new Map<string, { year?: number; make?: string; model?: string }>();
+    const vinsToDecode: string[] = [];
+    for (const row of rowsToRestore) {
+      const vin = String(row.vin || '').trim().toUpperCase();
+      if (/^[A-HJ-NPR-Z0-9]{17}$/.test(vin) && !decodedByVin.has(vin)) {
+        const custMatch = customers.find(c =>
+          c.vehicles?.some(v => v.vin?.trim().toUpperCase() === vin)
+        );
+        const vehMatch = custMatch?.vehicles?.find(v => v.vin?.trim().toUpperCase() === vin);
+        if (vehMatch && (vehMatch.year || vehMatch.make || vehMatch.model)) {
+          decodedByVin.set(vin, { year: vehMatch.year, make: vehMatch.make, model: vehMatch.model });
+        } else {
+          vinsToDecode.push(vin);
+        }
+      }
+    }
+
+    const DECODE_CONCURRENCY = 10;
+    for (let i = 0; i < vinsToDecode.length; i += DECODE_CONCURRENCY) {
+      const slice = vinsToDecode.slice(i, i + DECODE_CONCURRENCY);
+      await Promise.all(
+        slice.map(async (vin) => {
+          try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3000);
+            const res = await decodeVin(vin, controller.signal);
+            clearTimeout(timer);
+            if (res.success && (res.year || res.make || res.model)) {
+              decodedByVin.set(vin, { year: res.year, make: res.make, model: res.model });
+              return;
+            }
+          } catch {}
+          const offline = decodeVinOffline(vin);
+          if (offline) {
+            decodedByVin.set(vin, { year: offline.year, make: offline.make, model: offline.model });
+          }
+        })
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const restoredROs: RepairOrder[] = rowsToRestore.map((row) => {
+      const roId = String(row.roNumber || '').trim().toUpperCase();
+      const rawCustName = String(row.customerName || 'Customer').trim();
+      const standardCustName = isWoolwineCustomerName(rawCustName) ? 'Woolwine CDJR' : rawCustName;
+      const matchedCustomer = customers.find(
+        c => c.name?.trim().toLowerCase() === rawCustName.toLowerCase()
+          || c.name?.trim().toLowerCase() === standardCustName.toLowerCase()
+      );
+
+      const rawVin = String(row.vin || '').trim().toUpperCase();
+      const isRealVin = /^[A-HJ-NPR-Z0-9]{17}$/.test(rawVin);
+      const decodedVeh = isRealVin ? decodedByVin.get(rawVin) : undefined;
+
+      let vehYear = decodedVeh?.year || new Date().getFullYear();
+      let vehMake = decodedVeh?.make || 'Vehicle';
+      let vehModel = decodedVeh?.model || '';
+
+      if (!isRealVin && rawVin) {
+        const ymMatch = rawVin.match(/^((?:19|20)\d{2})\s+([A-Z0-9-]+)(?:\s+(.+))?$/);
+        if (ymMatch) {
+          vehYear = Number(ymMatch[1]) || vehYear;
+          vehMake = ymMatch[2];
+          vehModel = ymMatch[3] || '';
+        }
+      }
+
+      const matchedTech = users.find(
+        u =>
+          (row.assignedTechId && u.id === row.assignedTechId) ||
+          (row.assignedTechName &&
+            row.assignedTechName !== 'Unassigned' &&
+            u.name.trim().toLowerCase() === row.assignedTechName.trim().toLowerCase())
+      );
+
+      const rawNotes = String(row.notes || '').trim();
+      const parsedConcerns = rawNotes
+        ? rawNotes
+            .split('|')
+            .map(s => s.trim().replace(/^\d+\.\s*/, '').trim())
+            .filter(Boolean)
+        : [];
+      const concernsList = parsedConcerns.length > 0 ? parsedConcerns : ['General Inspection / Service'];
+
+      const mappedParts: PartItem[] = [];
+      if (Array.isArray(row.parts) && row.parts.length > 0) {
+        row.parts.forEach((p, idx) => {
+          mappedParts.push({
+            id: p.id || `part_restored_${roId}_${idx}_${Date.now()}`,
+            roId,
+            partNumber: p.partNumber || 'TBD',
+            description: p.partDescription || 'Ordered Part',
+            quantity: 1,
+            status: p.isPartsIn ? 'RECEIVED' : 'ORDERED',
+            requestType: 'ORDER_NOW',
+            orderedAt: p.orderDate || row.orderDate || row.roDate,
+            estimatedArrival: p.currentEta || p.originalEta || 'Pending',
+            vendor: 'Shop Supplier',
+            roLineNumber: 1,
+          });
+        });
+      } else if (row.partNumber?.trim() || row.partDescription?.trim()) {
+        mappedParts.push({
+          id: `part_restored_${roId}_0_${Date.now()}`,
+          roId,
+          partNumber: row.partNumber?.trim() || 'TBD',
+          description: row.partDescription?.trim() || 'Ordered Part',
+          quantity: 1,
+          status: row.isPartsIn ? 'RECEIVED' : 'ORDERED',
+          requestType: 'ORDER_NOW',
+          orderedAt: row.orderDate || row.roDate,
+          estimatedArrival: row.currentEta || row.originalEta || 'Pending',
+          vendor: 'Shop Supplier',
+          roLineNumber: 1,
+        });
+      }
+
+      const roStatus = mapLogStatusToROStatus(row.status);
+      const createdTs = row.createdAt || (row.roDate ? `${row.roDate}T12:00:00.000Z` : nowIso);
+
+      return {
+        id: roId,
+        customerName: standardCustName,
+        customerPhone: matchedCustomer?.phone || '',
+        vehicle: {
+          year: vehYear,
+          make: vehMake,
+          model: vehModel,
+          vin: isRealVin ? rawVin : '',
+          mileage: 0,
+        },
+        createdAt: createdTs,
+        updatedAt: nowIso,
+        advisorId: defaultAdvisor.id,
+        advisorName: defaultAdvisor.name,
+        techId: matchedTech?.id,
+        techName: matchedTech?.name,
+        dispatchedAt: matchedTech ? createdTs : undefined,
+        waitingDiagnosisAt: matchedTech ? createdTs : undefined,
+        bay: '',
+        status: roStatus,
+        isUrgent: false,
+        isWaiter: false,
+        isTaxExempt: Boolean(matchedCustomer?.isTaxExempt),
+        taxExemptNumber: matchedCustomer?.taxExemptNumber || undefined,
+        primaryConcern: concernsList[0],
+        concerns: concernsList,
+        concernPayTypes: concernsList.map(() => 'CUSTOMER_PAY' as ConcernPayType),
+        concernTechIds: concernsList.map(() => matchedTech?.id),
+        concernTechNames: concernsList.map(() => matchedTech?.name),
+        parts: mappedParts,
+        messages: [],
+        history: [
+          {
+            id: `hist_restore_${roId}_${Date.now()}`,
+            status: roStatus,
+            updatedBy: currentUser.id,
+            updatedByName: currentUser.name,
+            userRole: currentUser.role,
+            timestamp: nowIso,
+            notes: `Restored from Service Manager Master RO & Parts Log (${row.status || 'Active'}).`,
+          },
+        ],
+      };
+    });
+
+    await batchSyncRepairOrders(restoredROs);
+
+    setRepairOrders(prev => {
+      const merged = [...restoredROs, ...prev];
+      try {
+        localStorage.removeItem(STORAGE_KEY_WIPE_PERFORMED);
+        localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(merged));
+        localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify(merged));
+      } catch {}
+      return merged;
+    });
+
+    return { restoredCount: restoredROs.length, skippedCount };
+  };
+
   const clearAllRepairOrders = () => {
     if (currentUser.role !== 'SERVICE_MANAGER') {
       alert('Permission Denied: Only the Service Manager has permission to clear repair orders.');
@@ -8363,6 +8605,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         verifyProfitLedgerPassword,
         requestOpenProfitLedger,
         lockProfitLedger,
+        restoreRepairOrdersFromMasterLog,
       }}
     >
       {children}
