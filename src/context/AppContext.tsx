@@ -101,6 +101,7 @@ import {
   syncShopSettings,
   fetchShopSettingsFromCloud,
   batchSyncRepairOrders,
+  batchDeleteRepairOrders,
   addManagerSpreadsheetRowInCloud,
   clearAllROsFromFirestore,
   resetAllDataToCleanSlate,
@@ -483,8 +484,10 @@ interface AppContextType {
   requestOpenProfitLedger: () => void;
   lockProfitLedger: () => void;
 
-  // Recover ROs from Master RO & Parts Log if needed
-  restoreRepairOrdersFromMasterLog: () => Promise<{ restoredCount: number; skippedCount: number }>;
+  // Recover specific ROs from Master RO & Parts Log if needed, or clean up bulk-restored ROs
+  fetchMasterLogEntries: () => Promise<ManagerSpreadsheetRow[]>;
+  restoreRepairOrdersFromMasterLog: (selectedRoNumbers?: string[]) => Promise<{ restoredCount: number; skippedCount: number }>;
+  cleanupBulkRestoredROs: (keepRoNumbers: string[]) => Promise<{ removedCount: number; keptCount: number }>;
 }
 
 const STORAGE_KEY_PROFIT_LEDGER_PASSWORD = 'dealership_profit_ledger_password_v1';
@@ -1407,8 +1410,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       let ro37460NeedsSync: RepairOrder | null = null;
-      const sanitizedROs = cloudROs.map((r: RepairOrder) => {
+      const dedupedById = new Map<string, RepairOrder>();
+      cloudROs.forEach((r: RepairOrder) => {
         const cleaned = cleanRO3700(r);
+        let finalRO = cleaned;
         if ((cleaned.id === '37460' || cleaned.id === 'RO-37460' || cleaned.id.includes('37460')) && cleaned.customerName === 'Woolwine CDJR') {
           const updated = {
             ...cleaned,
@@ -1416,10 +1421,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: new Date().toISOString()
           };
           ro37460NeedsSync = updated;
-          return updated;
+          finalRO = updated;
         }
-        return cleaned;
+        const key = String(finalRO.id || '').trim().toUpperCase();
+        if (key && !dedupedById.has(key)) {
+          dedupedById.set(key, finalRO);
+        }
       });
+      const sanitizedROs = Array.from(dedupedById.values());
       if (ro37460NeedsSync) {
         syncRepairOrder(ro37460NeedsSync);
       }
@@ -3304,7 +3313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ],
     };
 
-    setRepairOrders(prev => [newRO, ...prev]);
+    setRepairOrders(prev => [newRO, ...prev.filter(r => r.id.trim().toUpperCase() !== newRO.id.trim().toUpperCase())]);
     syncRepairOrder(newRO);
 
     // Auto-populate Service Manager Master RO & Parts Log
@@ -7875,7 +7884,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const restoreRepairOrdersFromMasterLog = async (): Promise<{ restoredCount: number; skippedCount: number }> => {
+  const fetchMasterLogEntries = async (): Promise<ManagerSpreadsheetRow[]> => {
     const cloudSettings = await fetchShopSettingsFromCloud();
     let masterRows: ManagerSpreadsheetRow[] = Array.isArray(cloudSettings?.managerROPartsSpreadsheet)
       ? (cloudSettings!.managerROPartsSpreadsheet as ManagerSpreadsheetRow[])
@@ -7891,9 +7900,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {}
     }
 
+    return masterRows;
+  };
+
+  const restoreRepairOrdersFromMasterLog = async (
+    selectedRoNumbers?: string[]
+  ): Promise<{ restoredCount: number; skippedCount: number }> => {
+    if (Array.isArray(selectedRoNumbers) && selectedRoNumbers.length === 0) {
+      return { restoredCount: 0, skippedCount: 0 };
+    }
+
+    const masterRows = await fetchMasterLogEntries();
+
     if (masterRows.length === 0) {
       return { restoredCount: 0, skippedCount: 0 };
     }
+
+    const selectedSet = Array.isArray(selectedRoNumbers)
+      ? new Set(selectedRoNumbers.map(n => String(n || '').trim().toUpperCase()).filter(Boolean))
+      : null;
 
     const existingExact = new Set(repairOrders.map(r => r.id.trim().toUpperCase()));
     const existingDigits = new Set(
@@ -7937,6 +7962,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         skippedCount++;
         continue;
       }
+      if (selectedSet && !selectedSet.has(roNum)) {
+        continue;
+      }
       const digits = roNum.replace(/\D/g, '');
       if (existingExact.has(roNum) || (digits.length >= 3 && existingDigits.has(digits))) {
         skippedCount++;
@@ -7952,7 +7980,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Pre-decode any 17-char VINs not already matched in customers (batched with quick timeout)
-    const decodedByVin = new Map<string, { year?: number; make?: string; model?: string }>();
+    const decodedByVin = new Map<string, { year?: number; make?: string; model?: string; mileage?: number }>();
     const vinsToDecode: string[] = [];
     for (const row of rowsToRestore) {
       const vin = String(row.vin || '').trim().toUpperCase();
@@ -7962,7 +7990,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         const vehMatch = custMatch?.vehicles?.find(v => v.vin?.trim().toUpperCase() === vin);
         if (vehMatch && (vehMatch.year || vehMatch.make || vehMatch.model)) {
-          decodedByVin.set(vin, { year: vehMatch.year, make: vehMatch.make, model: vehMatch.model });
+          decodedByVin.set(vin, {
+            year: vehMatch.year,
+            make: vehMatch.make,
+            model: vehMatch.model,
+            mileage: vehMatch.mileage,
+          });
         } else {
           vinsToDecode.push(vin);
         }
@@ -7997,18 +8030,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const roId = String(row.roNumber || '').trim().toUpperCase();
       const rawCustName = String(row.customerName || 'Customer').trim();
       const standardCustName = isWoolwineCustomerName(rawCustName) ? 'Woolwine CDJR' : rawCustName;
-      const matchedCustomer = customers.find(
+      const rawVin = String(row.vin || '').trim().toUpperCase();
+      const isRealVin = /^[A-HJ-NPR-Z0-9]{17}$/.test(rawVin);
+
+      const matchedCustomerByName = customers.find(
         c => c.name?.trim().toLowerCase() === rawCustName.toLowerCase()
           || c.name?.trim().toLowerCase() === standardCustName.toLowerCase()
       );
+      const matchedCustomerByVin = isRealVin
+        ? customers.find(c => c.vehicles?.some(v => v.vin?.trim().toUpperCase() === rawVin))
+        : undefined;
+      const matchedCustomer = matchedCustomerByName || matchedCustomerByVin;
 
-      const rawVin = String(row.vin || '').trim().toUpperCase();
-      const isRealVin = /^[A-HJ-NPR-Z0-9]{17}$/.test(rawVin);
       const decodedVeh = isRealVin ? decodedByVin.get(rawVin) : undefined;
 
       let vehYear = decodedVeh?.year || new Date().getFullYear();
       let vehMake = decodedVeh?.make || 'Vehicle';
       let vehModel = decodedVeh?.model || '';
+      const vehMileage = decodedVeh?.mileage || 0;
 
       if (!isRealVin && rawVin) {
         const ymMatch = rawVin.match(/^((?:19|20)\d{2})\s+([A-Z0-9-]+)(?:\s+(.+))?$/);
@@ -8074,14 +8113,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return {
         id: roId,
-        customerName: standardCustName,
+        customerName: matchedCustomer?.name || standardCustName,
         customerPhone: matchedCustomer?.phone || '',
         vehicle: {
           year: vehYear,
           make: vehMake,
           model: vehModel,
           vin: isRealVin ? rawVin : '',
-          mileage: 0,
+          mileage: vehMileage,
         },
         createdAt: createdTs,
         updatedAt: nowIso,
@@ -8120,8 +8159,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     await batchSyncRepairOrders(restoredROs);
 
+    // Deduplicate by normalized ID so live onSnapshot + local update never double entries
     setRepairOrders(prev => {
-      const merged = [...restoredROs, ...prev];
+      const byId = new Map<string, RepairOrder>();
+      restoredROs.forEach(r => byId.set(r.id.trim().toUpperCase(), r));
+      prev.forEach(r => {
+        const key = r.id.trim().toUpperCase();
+        if (!byId.has(key)) {
+          byId.set(key, r);
+        }
+      });
+      const merged = Array.from(byId.values());
       try {
         localStorage.removeItem(STORAGE_KEY_WIPE_PERFORMED);
         localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(merged));
@@ -8131,6 +8179,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     return { restoredCount: restoredROs.length, skippedCount };
+  };
+
+  const cleanupBulkRestoredROs = async (
+    keepRoNumbers: string[]
+  ): Promise<{ removedCount: number; keptCount: number }> => {
+    const keepSet = new Set(keepRoNumbers.map(n => String(n || '').trim().toUpperCase()).filter(Boolean));
+    const idsToDelete: string[] = [];
+    const enrichedToSync: RepairOrder[] = [];
+    const remainingROs: RepairOrder[] = [];
+
+    for (const ro of repairOrders) {
+      const isBulkRestored = Boolean(
+        ro.history?.[0]?.notes?.startsWith('Restored from Service Manager Master RO & Parts Log')
+      );
+      const normId = ro.id.trim().toUpperCase();
+      if (isBulkRestored && !keepSet.has(normId)) {
+        idsToDelete.push(ro.id);
+        continue;
+      }
+
+      // If kept RO was restored without phone/mileage, enrich from customers by VIN
+      let nextRO = ro;
+      if (isBulkRestored && keepSet.has(normId)) {
+        const rawVin = String(ro.vehicle?.vin || '').trim().toUpperCase();
+        if (rawVin) {
+          const custMatch = customers.find(c =>
+            c.vehicles?.some(v => v.vin?.trim().toUpperCase() === rawVin)
+          );
+          const vehMatch = custMatch?.vehicles?.find(v => v.vin?.trim().toUpperCase() === rawVin);
+          if (custMatch && (!ro.customerPhone || !ro.vehicle?.mileage)) {
+            nextRO = {
+              ...ro,
+              customerName: custMatch.name || ro.customerName,
+              customerPhone: ro.customerPhone || custMatch.phone || '',
+              vehicle: {
+                ...ro.vehicle,
+                year: ro.vehicle.year || vehMatch?.year || new Date().getFullYear(),
+                make: (ro.vehicle.make && ro.vehicle.make !== 'Vehicle') ? ro.vehicle.make : (vehMatch?.make || ro.vehicle.make),
+                model: ro.vehicle.model || vehMatch?.model || '',
+                mileage: ro.vehicle.mileage || vehMatch?.mileage || 0,
+              },
+              isTaxExempt: ro.isTaxExempt || Boolean(custMatch.isTaxExempt),
+              taxExemptNumber: ro.taxExemptNumber || custMatch.taxExemptNumber || undefined,
+            };
+            enrichedToSync.push(nextRO);
+          }
+        }
+      }
+      remainingROs.push(nextRO);
+    }
+
+    if (idsToDelete.length > 0) {
+      await batchDeleteRepairOrders(idsToDelete);
+    }
+    if (enrichedToSync.length > 0) {
+      await batchSyncRepairOrders(enrichedToSync);
+    }
+
+    // Deduplicate remaining list
+    const deduped = Array.from(
+      new Map(remainingROs.map(r => [r.id.trim().toUpperCase(), r])).values()
+    );
+
+    setRepairOrders(deduped);
+    if (selectedROId && idsToDelete.includes(selectedROId)) {
+      setSelectedROId(null);
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(deduped));
+      localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify(deduped));
+    } catch {}
+
+    return {
+      removedCount: idsToDelete.length,
+      keptCount: deduped.length,
+    };
   };
 
   const clearAllRepairOrders = () => {
@@ -8605,7 +8729,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         verifyProfitLedgerPassword,
         requestOpenProfitLedger,
         lockProfitLedger,
+        fetchMasterLogEntries,
         restoreRepairOrdersFromMasterLog,
+        cleanupBulkRestoredROs,
       }}
     >
       {children}

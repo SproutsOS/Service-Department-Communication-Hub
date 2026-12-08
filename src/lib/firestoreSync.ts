@@ -110,10 +110,15 @@ export interface ShopSettings {
 export function subscribeToRepairOrders(callback: (ros: RepairOrder[]) => void) {
   const colRef = collection(db, REPAIR_ORDERS_COL);
   return onSnapshot(colRef, (snapshot) => {
-    const ros: RepairOrder[] = [];
+    const byId = new Map<string, RepairOrder>();
     snapshot.forEach((docSnap) => {
-      ros.push(docSnap.data() as RepairOrder);
+      const data = docSnap.data() as RepairOrder;
+      const key = String(data?.id || docSnap.id).trim();
+      if (key) {
+        byId.set(key, { ...data, id: key });
+      }
     });
+    const ros = Array.from(byId.values());
     // Sort descending by creation date
     ros.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     callback(ros);
@@ -347,6 +352,31 @@ export async function deleteRepairOrderDoc(roId: string) {
     await deleteDoc(docRef);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${REPAIR_ORDERS_COL}/${roId}`);
+  }
+}
+
+// Batch delete specific repair orders efficiently (chunks of 400) without touching Master Log
+export async function batchDeleteRepairOrders(roIds: string[]): Promise<number> {
+  if (!roIds || roIds.length === 0) return 0;
+  let deletedCount = 0;
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < roIds.length; i += CHUNK_SIZE) {
+      const chunk = roIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((roId) => {
+        const cleanId = String(roId || '').trim();
+        if (cleanId) {
+          batch.delete(doc(db, REPAIR_ORDERS_COL, cleanId));
+        }
+      });
+      await batch.commit();
+      deletedCount += chunk.length;
+    }
+    return deletedCount;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, REPAIR_ORDERS_COL);
+    return deletedCount;
   }
 }
 

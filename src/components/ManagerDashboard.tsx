@@ -53,6 +53,7 @@ import { TechWorkloadModal } from './TechWorkloadModal';
 import { DailyPartsTrackerBoard } from './DailyPartsTrackerBoard';
 import { DailySalesTrackerBoard } from './DailySalesTrackerBoard';
 import { ManagerROPartsSpreadsheet } from './ManagerROPartsSpreadsheet';
+import { MasterLogBoardSyncModal, isBulkRestoredRO } from './MasterLogBoardSyncModal';
 import { getContactCadenceStatus, isEligibleForCadence, isWoolwineVehicle } from '../utils/cadenceUtils';
 
 export const ManagerDashboard: React.FC = () => {
@@ -83,7 +84,6 @@ export const ManagerDashboard: React.FC = () => {
     openRecallWaitingModal,
     internalExtensions,
     openInternalExtensionModal,
-    restoreRepairOrdersFromMasterLog,
   } = useApp();
 
   const [selectedWorkloadTech, setSelectedWorkloadTech] = useState<User | null>(null);
@@ -91,27 +91,14 @@ export const ManagerDashboard: React.FC = () => {
   const [isPartsOnOrderModalOpen, setIsPartsOnOrderModalOpen] = useState(false);
   const [isDirectoriesMenuOpen, setIsDirectoriesMenuOpen] = useState(false);
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
-  const [isRestoringROs, setIsRestoringROs] = useState(false);
+  const [syncModalMode, setSyncModalMode] = useState<'RESTORE' | 'CLEANUP' | null>(null);
   const [restoreFeedback, setRestoreFeedback] = useState<string | null>(null);
   const directoriesMenuRef = useRef<HTMLDivElement>(null);
 
-  const handleRestoreFromMasterLog = async () => {
-    if (isRestoringROs) return;
-    setIsRestoringROs(true);
-    setRestoreFeedback(null);
-    try {
-      const { restoredCount } = await restoreRepairOrdersFromMasterLog();
-      if (restoredCount > 0) {
-        setRestoreFeedback(`Restored ${restoredCount} repair order${restoredCount === 1 ? '' : 's'} from the Service Manager Master Log.`);
-      } else {
-        setRestoreFeedback('All Master Log repair orders are already on the Shop Board.');
-      }
-    } catch {
-      setRestoreFeedback('Could not restore repair orders. Please try again.');
-    } finally {
-      setIsRestoringROs(false);
-    }
-  };
+  const bulkRestoredCount = useMemo(
+    () => repairOrders.filter(isBulkRestoredRO).length,
+    [repairOrders]
+  );
 
   useEffect(() => {
     if (!isDirectoriesMenuOpen) return;
@@ -958,6 +945,47 @@ export const ManagerDashboard: React.FC = () => {
         />
       ) : (
         <>
+      {restoreFeedback && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{restoreFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRestoreFeedback(null)}
+            className="p-1 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {bulkRestoredCount > 3 && (
+        <div className="p-4 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-xs font-black text-slate-900">
+                {bulkRestoredCount} Master Log ROs are currently on the Shop Board
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Want to keep only the 3 ROs entered yesterday and clear the extra bulk-restored entries from this board? Your 86-row Service Manager Master Log stays untouched.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncModalMode('CLEANUP')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-lg shadow-xs transition-colors shrink-0 cursor-pointer flex items-center gap-1.5"
+          >
+            <CheckSquare className="w-4 h-4" />
+            <span>Keep Selected ROs &amp; Clear Extra</span>
+          </button>
+        </div>
+      )}
 
       {/* Quick Status Pill Filters (Matching Service Advisor Flow Uniformity) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2.5">
@@ -1352,7 +1380,7 @@ export const ManagerDashboard: React.FC = () => {
                         {repairOrders.length === 0 ? (
                           <div className="flex flex-col items-center gap-2.5 mt-1">
                             <p className="text-sm text-slate-500 max-w-md">
-                              No open or active repair orders on the board right now. You can restore all active tickets from your Service Manager Master Log or create a new RO.
+                              No open or active repair orders on the board right now. Pick specific tickets from your Master Log or create a new RO.
                             </p>
                             {restoreFeedback && (
                               <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
@@ -1362,12 +1390,11 @@ export const ManagerDashboard: React.FC = () => {
                             <div className="flex items-center gap-2.5 flex-wrap justify-center mt-1">
                               <button
                                 type="button"
-                                onClick={handleRestoreFromMasterLog}
-                                disabled={isRestoringROs}
-                                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                                onClick={() => setSyncModalMode('RESTORE')}
+                                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
                               >
-                                <RefreshCw className={`w-3.5 h-3.5 ${isRestoringROs ? 'animate-spin' : ''}`} />
-                                <span>{isRestoringROs ? 'Restoring ROs...' : 'Restore ROs from Master Log'}</span>
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>Restore Selected ROs from Master Log</span>
                               </button>
                               <button
                                 type="button"
@@ -1563,7 +1590,7 @@ export const ManagerDashboard: React.FC = () => {
               {repairOrders.length === 0 ? (
                 <div className="flex flex-col items-center gap-2.5 mt-1">
                   <p className="text-sm text-slate-500 max-w-md">
-                    No open or active repair orders on the board right now. You can restore all active tickets from your Service Manager Master Log or create a new RO.
+                    No open or active repair orders on the board right now. Pick specific tickets from your Master Log or create a new RO.
                   </p>
                   {restoreFeedback && (
                     <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
@@ -1573,12 +1600,11 @@ export const ManagerDashboard: React.FC = () => {
                   <div className="flex items-center gap-2.5 flex-wrap justify-center mt-1">
                     <button
                       type="button"
-                      onClick={handleRestoreFromMasterLog}
-                      disabled={isRestoringROs}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
+                      onClick={() => setSyncModalMode('RESTORE')}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors cursor-pointer"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isRestoringROs ? 'animate-spin' : ''}`} />
-                      <span>{isRestoringROs ? 'Restoring ROs...' : 'Restore ROs from Master Log'}</span>
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Restore Selected ROs from Master Log</span>
                     </button>
                     <button
                       type="button"
@@ -1643,6 +1669,14 @@ export const ManagerDashboard: React.FC = () => {
       <ManagerNotepadModal
         isOpen={isNotepadOpen}
         onClose={() => setIsNotepadOpen(false)}
+      />
+
+      {/* Selective Restore / Bulk Cleanup Modal */}
+      <MasterLogBoardSyncModal
+        isOpen={syncModalMode !== null}
+        mode={syncModalMode || 'RESTORE'}
+        onClose={() => setSyncModalMode(null)}
+        onComplete={(msg) => setRestoreFeedback(msg)}
       />
 
     </div>
