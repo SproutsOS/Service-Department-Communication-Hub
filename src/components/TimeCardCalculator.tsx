@@ -11,7 +11,8 @@ import {
   Users,
   Plus,
   RefreshCw,
-  CheckCircle2
+  CheckCircle2,
+  Calculator
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TechTimeCardEntry, TimeCardDayPunch } from '../types/timeCards';
@@ -43,7 +44,26 @@ import {
 } from '../lib/firestoreSync';
 
 const STORAGE_KEY_DAILY_SALES = 'dealership_daily_sales_records_v1';
+const STORAGE_KEY_SCRATCHPAD = 'dealership_time_card_scratchpad_v1';
+const SCRATCHPAD_DAY_NAMES = ['Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Monday', 'Tuesday'];
 const PUNCH_FIELDS: (keyof Pick<TimeCardDayPunch, 'in1' | 'out1' | 'in2' | 'out2'>)[] = ['in1', 'out1', 'in2', 'out2'];
+
+type ScratchpadDayRow = {
+  dayName: string;
+  in1: string;
+  out1: string;
+  in2: string;
+  out2: string;
+};
+
+const createBlankScratchpadDays = (): ScratchpadDayRow[] =>
+  SCRATCHPAD_DAY_NAMES.map(dayName => ({
+    dayName,
+    in1: '',
+    out1: '',
+    in2: '',
+    out2: '',
+  }));
 
 export type DayPunch = TimeCardDayPunch;
 export { normalizeMilitaryTime };
@@ -131,6 +151,45 @@ function pushDatesToDailySalesActualHours(
 export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackToDashboard }) => {
   const { currentUser, users } = useApp();
   const isManager = currentUser.role === 'SERVICE_MANAGER';
+
+  const [calculatorMode, setCalculatorMode] = useState<'TECH' | 'SCRATCHPAD'>('TECH');
+  const [scratchpadLabel, setScratchpadLabel] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SCRATCHPAD);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.label === 'string') return parsed.label;
+      }
+    } catch {}
+    return '';
+  });
+  const [scratchpadDays, setScratchpadDays] = useState<ScratchpadDayRow[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SCRATCHPAD);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed?.days) && parsed.days.length === 7) {
+          return parsed.days.map((d: any, idx: number) => ({
+            dayName: SCRATCHPAD_DAY_NAMES[idx],
+            in1: typeof d?.in1 === 'string' ? d.in1 : '',
+            out1: typeof d?.out1 === 'string' ? d.out1 : '',
+            in2: typeof d?.in2 === 'string' ? d.in2 : '',
+            out2: typeof d?.out2 === 'string' ? d.out2 : '',
+          }));
+        }
+      }
+    } catch {}
+    return createBlankScratchpadDays();
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_SCRATCHPAD,
+        JSON.stringify({ label: scratchpadLabel, days: scratchpadDays })
+      );
+    } catch {}
+  }, [scratchpadLabel, scratchpadDays]);
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
   const currentPeriod = useMemo(() => getWedTueWeekPeriodForDate(todayIso), [todayIso]);
@@ -597,6 +656,102 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   );
   const shopWeekTotalHours = Number((shopWeekTotalMinutes / 60).toFixed(2));
 
+  // Scratchpad calculations & handlers (completely isolated from techs & shop metrics)
+  const scratchpadCalculations = scratchpadDays.map(day => {
+    const shift1Min = calculateShiftMinutes(day.in1, day.out1);
+    const shift2Min = calculateShiftMinutes(day.in2, day.out2);
+    const totalMin = shift1Min + shift2Min;
+    return {
+      totalMin,
+      formattedHrmin: formatMinutesToHoursMins(totalMin),
+      decimalHours: Number((totalMin / 60).toFixed(2)),
+    };
+  });
+  const scratchpadTotalMinutes = scratchpadCalculations.reduce((sum, d) => sum + d.totalMin, 0);
+  const scratchpadTotalHours = Number((scratchpadTotalMinutes / 60).toFixed(2));
+
+  const handleScratchpadChange = (
+    idx: number,
+    field: 'in1' | 'out1' | 'in2' | 'out2',
+    value: string
+  ) => {
+    setScratchpadDays(prev => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], [field]: value };
+      return next;
+    });
+  };
+
+  const handleScratchpadBlur = (
+    idx: number,
+    field: 'in1' | 'out1' | 'in2' | 'out2',
+    value: string
+  ) => {
+    if (!value.trim()) return;
+    const normalized = normalizeMilitaryTime(value);
+    setScratchpadDays(prev => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], [field]: normalized };
+      return next;
+    });
+  };
+
+  const handleScratchpadKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    dayIdx: number,
+    field: 'in1' | 'out1' | 'in2' | 'out2'
+  ) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const cur = scratchpadDays[dayIdx][field];
+      if (cur && cur.trim()) {
+        const normalized = normalizeMilitaryTime(cur);
+        handleScratchpadChange(dayIdx, field, normalized);
+      }
+      const fieldIdx = PUNCH_FIELDS.indexOf(field);
+      const totalInputs = 7 * 4;
+      const currentFlat = dayIdx * 4 + fieldIdx;
+      const targetFlat = e.shiftKey
+        ? (currentFlat - 1 + totalInputs) % totalInputs
+        : (currentFlat + 1) % totalInputs;
+      const nextEl = document.getElementById(`scratchpad-input-${targetFlat}`) as HTMLInputElement | null;
+      if (nextEl) {
+        nextEl.focus();
+        nextEl.select();
+      }
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const fieldIdx = PUNCH_FIELDS.indexOf(field);
+      const nextDayIdx = e.key === 'ArrowDown' ? (dayIdx + 1) % 7 : (dayIdx - 1 + 7) % 7;
+      const nextEl = document.getElementById(`scratchpad-input-${nextDayIdx * 4 + fieldIdx}`) as HTMLInputElement | null;
+      if (nextEl) {
+        nextEl.focus();
+        nextEl.select();
+      }
+    }
+  };
+
+  const handleClearScratchpadDay = (idx: number) => {
+    setScratchpadDays(prev => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], in1: '', out1: '', in2: '', out2: '' };
+      return next;
+    });
+  };
+
+  const handleClearScratchpadAll = () => {
+    setScratchpadLabel('');
+    setScratchpadDays(createBlankScratchpadDays());
+    triggerToast('Scratchpad cleared.');
+    setTimeout(() => {
+      const first = document.getElementById('scratchpad-input-0') as HTMLInputElement | null;
+      if (first) {
+        first.focus();
+        first.select();
+      }
+    }, 50);
+  };
+
   return (
     <div className="space-y-4 max-w-5xl mx-auto pb-10">
       {/* Top Header */}
@@ -637,33 +792,244 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
           </div>
         </div>
 
-        {/* Auto-Sync & Manual Sync Controls */}
+        {/* Mode Switcher + Sync Controls */}
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={handleToggleAutoSync}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
-              autoSyncActualHours
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
-            }`}
-            title="When ON, saved punches automatically update the Actual Hours column in the Daily & RO Tracker"
-          >
-            <span className={`w-2 h-2 rounded-full ${autoSyncActualHours ? 'bg-emerald-600' : 'bg-slate-400'}`} />
-            <span>Auto-Sync Actual Hrs: {autoSyncActualHours ? 'ON' : 'OFF'}</span>
-          </button>
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setCalculatorMode('TECH')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                calculatorMode === 'TECH'
+                  ? 'bg-slate-900 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Saved Tech Cards</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalculatorMode('SCRATCHPAD')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                calculatorMode === 'SCRATCHPAD'
+                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Quick Scratchpad</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleSyncWeekNow}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
-            title="Push this week's combined tech hours into the Daily Sales & RO Count Tracker Actual Hours column"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Sync Week to Actual Hrs</span>
-          </button>
+          {calculatorMode === 'TECH' && (
+            <>
+              <button
+                type="button"
+                onClick={handleToggleAutoSync}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  autoSyncActualHours
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                }`}
+                title="When ON, saved punches automatically update the Actual Hours column in the Daily & RO Tracker"
+              >
+                <span className={`w-2 h-2 rounded-full ${autoSyncActualHours ? 'bg-emerald-600' : 'bg-slate-400'}`} />
+                <span>Auto-Sync Actual Hrs: {autoSyncActualHours ? 'ON' : 'OFF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSyncWeekNow}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
+                title="Push this week's combined tech hours into the Daily Sales & RO Count Tracker Actual Hours column"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Sync Week to Actual Hrs</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {calculatorMode === 'SCRATCHPAD' ? (
+        <>
+          {/* Scratchpad Header / Total Banner */}
+          <div className="bg-white p-4 rounded-xl border-2 border-indigo-600 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5 flex-1 max-w-md">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-black text-indigo-900 uppercase tracking-wider">
+                  Quick Time Scratchpad (Non-Tech Staff)
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Not Counted in Tech / Shop Actuals
+                </span>
+              </div>
+              <input
+                type="text"
+                value={scratchpadLabel}
+                onChange={e => setScratchpadLabel(e.target.value)}
+                placeholder="Optional name or note (e.g. Advisor, Parts, Porter)..."
+                className="w-full px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-5">
+              <div className="text-right">
+                <div className="flex items-baseline gap-2 justify-end">
+                  <span className="text-4xl font-black text-indigo-700 font-mono tracking-tight">
+                    {scratchpadTotalHours.toFixed(2)}
+                  </span>
+                  <span className="text-sm font-bold text-slate-600">hrs</span>
+                </div>
+                <div className="text-xs text-slate-500 font-medium">
+                  {formatMinutesToHoursMins(scratchpadTotalMinutes)} exact
+                </div>
+              </div>
+
+              <div className="h-8 w-px bg-slate-200 hidden sm:block" />
+
+              <button
+                type="button"
+                onClick={handleClearScratchpadAll}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-2 transition-all cursor-pointer shadow-2xs"
+                title="Clear all scratchpad inputs for the next employee"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Scratchpad</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 7-DAY SCRATCHPAD PUNCH TABLE */}
+          <div className="bg-white rounded-xl border-2 border-slate-800 shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-900 text-white text-[11px] font-black uppercase tracking-wider">
+                    <th className="px-4 py-3 w-40">Day</th>
+                    <th className="px-4 py-3 text-center bg-slate-800 border-l border-r border-slate-700" colSpan={2}>
+                      Shift 1
+                    </th>
+                    <th className="px-4 py-3 text-center bg-slate-850 border-r border-slate-700" colSpan={2}>
+                      Shift 2
+                    </th>
+                    <th className="px-3 py-3 text-center w-36">Day Total</th>
+                    <th className="px-3 py-3 text-center w-16">Clear</th>
+                  </tr>
+                  <tr className="bg-slate-100 border-b border-slate-300 text-[10px] font-bold text-slate-600 uppercase">
+                    <th className="px-4 py-2">Wed – Tue</th>
+                    <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/60">IN</th>
+                    <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/60 border-r border-slate-300">OUT</th>
+                    <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/30">IN</th>
+                    <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/30 border-r border-slate-300">OUT</th>
+                    <th className="px-3 py-2 text-center">Hours</th>
+                    <th className="px-3 py-2 text-center"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {scratchpadDays.map((day, idx) => {
+                    const calc = scratchpadCalculations[idx];
+                    const hasHours = calc.totalMin > 0;
+                    const isWeekend = day.dayName === 'Saturday' || day.dayName === 'Sunday';
+                    return (
+                      <tr
+                        key={day.dayName}
+                        className={`transition-colors ${
+                          hasHours
+                            ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+                            : isWeekend
+                            ? 'bg-slate-50/60 hover:bg-slate-100/60'
+                            : 'bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="px-4 py-3 font-bold text-slate-900 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span className={`w-2 h-2 rounded-full ${hasHours ? 'bg-indigo-600' : 'bg-slate-300'}`} />
+                            <span>{day.dayName}</span>
+                          </div>
+                        </td>
+                        {PUNCH_FIELDS.map((field, fIdx) => (
+                          <td
+                            key={field}
+                            className={`px-2 py-2 text-center ${
+                              fIdx < 2 ? 'bg-slate-50/40' : 'bg-slate-50/20'
+                            } ${fIdx === 1 || fIdx === 3 ? 'border-r border-slate-200' : ''}`}
+                          >
+                            <input
+                              id={`scratchpad-input-${idx * 4 + fIdx}`}
+                              type="text"
+                              inputMode="numeric"
+                              value={day[field]}
+                              onChange={e => handleScratchpadChange(idx, field, e.target.value)}
+                              onBlur={e => handleScratchpadBlur(idx, field, e.target.value)}
+                              onKeyDown={e => handleScratchpadKeyDown(e, idx, field)}
+                              onFocus={e => e.target.select()}
+                              placeholder="00:00"
+                              maxLength={5}
+                              className="w-24 text-xs font-mono font-bold px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none shadow-2xs"
+                              title={`${day.dayName} ${field.toUpperCase()} (Press Enter to advance)`}
+                            />
+                          </td>
+                        ))}
+                        <td className="px-3 py-2 text-center whitespace-nowrap">
+                          <div className="font-mono text-sm font-black text-slate-900">
+                            {calc.decimalHours.toFixed(2)} <span className="text-[10px] font-normal text-slate-500">hrs</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-medium">
+                            {calc.formattedHrmin}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleClearScratchpadDay(idx)}
+                            disabled={!day.in1 && !day.out1 && !day.in2 && !day.out2}
+                            className="p-1.5 rounded text-slate-400 hover:text-slate-700 disabled:opacity-20 hover:bg-slate-100 transition-colors cursor-pointer"
+                            title="Clear day"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-900 text-white font-bold border-t-2 border-slate-950">
+                    <td className="px-4 py-3 font-black text-xs uppercase tracking-wider">
+                      Total:
+                    </td>
+                    <td colSpan={4} className="px-4 py-3 text-xs text-slate-300 text-center">
+                      {scratchpadLabel.trim()
+                        ? `Scratchpad Total — ${scratchpadLabel.trim()}`
+                        : 'Scratchpad Weekly Total (Standalone — Does not sync to Shop Actuals)'}
+                    </td>
+                    <td className="px-3 py-3 text-center">
+                      <div className="font-mono text-base font-black text-indigo-300">
+                        {scratchpadTotalHours.toFixed(2)} hrs
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-medium">
+                        {formatMinutesToHoursMins(scratchpadTotalMinutes)}
+                      </div>
+                    </td>
+                    <td className="px-2 py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={handleClearScratchpadAll}
+                        className="text-slate-400 hover:text-slate-200 transition-colors p-1 cursor-pointer"
+                        title="Clear scratchpad"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
 
       {/* Pay Period (Wed–Tue) & Technician Selector Card */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
@@ -1154,6 +1520,8 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
           <span>Clear Tech Week</span>
         </button>
       </div>
+        </>
+      )}
     </div>
   );
 };
