@@ -14,6 +14,9 @@ export interface TechTimeCardEntry {
   weekLabel: string; // e.g., "Pay Period: Dec 2 - 8, 2026"
   techName: string;
   days: TimeCardDayPunch[];
+  isLocked?: boolean;
+  lockedAt?: string;
+  lockedBy?: string;
   updatedAt: string;
 }
 

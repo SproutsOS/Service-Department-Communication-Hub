@@ -125,7 +125,7 @@ interface ManagerROPartsSpreadsheetProps {
 export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps> = ({ 
   onBackToDashboard 
 }) => {
-  const { repairOrders, users, setSelectedRO, currentUser } = useApp();
+  const { repairOrders, users, setSelectedRO, currentUser, syncROStatusFromMasterLog } = useApp();
 
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
   const [isMissingAuditOpen, setIsMissingAuditOpen] = useState(false);
@@ -773,6 +773,9 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
       checkRoNumberUsage(rowId, updates.roNumber);
     }
 
+    const previousRow = latestRowsRef.current.find(r => r.id === rowId);
+    const effectiveRoNumber = updates.roNumber !== undefined ? updates.roNumber : previousRow?.roNumber;
+
     const now = new Date().toISOString();
     const updated = latestRowsRef.current.map(r => {
       if (r.id !== rowId) return r;
@@ -789,6 +792,10 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
       localStorage.setItem(STORAGE_KEY_MANAGER_SPREADSHEET, JSON.stringify(updated));
     } catch {
       // ignore
+    }
+
+    if (updates.status !== undefined && effectiveRoNumber && previousRow?.status !== updates.status) {
+      syncROStatusFromMasterLog(effectiveRoNumber, updates.status);
     }
 
     const existingPending = pendingRowPatchesRef.current.get(rowId) || {};

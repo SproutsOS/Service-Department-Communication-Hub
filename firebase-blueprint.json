@@ -120,6 +120,7 @@
       "type": "object",
       "properties": {
         "cards": { "type": "array" },
+        "lockedWeeks": { "type": "array" },
         "updatedAt": { "type": "string" }
       }
     }

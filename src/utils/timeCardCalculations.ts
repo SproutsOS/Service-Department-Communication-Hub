@@ -4,6 +4,7 @@ import { INITIAL_MANUAL_TECHNICIANS } from './employeeProfitabilityCalculations'
 import { User } from '../types';
 
 export const STORAGE_KEY_TECH_TIME_CARDS = 'dealership_tech_time_cards_v1';
+export const STORAGE_KEY_LOCKED_TIME_CARD_WEEKS = 'dealership_locked_time_card_weeks_v1';
 export const STORAGE_KEY_AUTO_SYNC_TIME_CARDS = 'dealership_time_cards_auto_sync_v1';
 export const STORAGE_KEY_CUSTOM_TIME_CARD_TECHS = 'dealership_time_card_custom_techs_v1';
 
@@ -163,7 +164,7 @@ export function normalizeTimeCardEntry(raw: Partial<TechTimeCardEntry>): TechTim
     };
   });
 
-  return {
+  const normalized: TechTimeCardEntry = {
     id: makeTimeCardId(period.startDate, raw.techName),
     weekStartDate: period.startDate,
     weekEndDate: period.endDate,
@@ -172,6 +173,12 @@ export function normalizeTimeCardEntry(raw: Partial<TechTimeCardEntry>): TechTim
     days,
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
+  if (raw.isLocked) {
+    normalized.isLocked = true;
+    if (typeof raw.lockedAt === 'string' && raw.lockedAt) normalized.lockedAt = raw.lockedAt;
+    if (typeof raw.lockedBy === 'string' && raw.lockedBy) normalized.lockedBy = raw.lockedBy;
+  }
+  return normalized;
 }
 
 export function loadTechTimeCardsFromLocal(): TechTimeCardEntry[] {
@@ -194,6 +201,29 @@ export function loadTechTimeCardsFromLocal(): TechTimeCardEntry[] {
 export function saveTechTimeCardsToLocal(cards: TechTimeCardEntry[]): void {
   try {
     localStorage.setItem(STORAGE_KEY_TECH_TIME_CARDS, JSON.stringify(cards));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLockedTimeCardWeeksFromLocal(): string[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_LOCKED_TIME_CARD_WEEKS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return Array.from(new Set(parsed.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function saveLockedTimeCardWeeksToLocal(weeks: string[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_LOCKED_TIME_CARD_WEEKS, JSON.stringify(Array.from(new Set(weeks))));
   } catch {
     // ignore
   }

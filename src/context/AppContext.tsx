@@ -47,7 +47,8 @@ import {
   RecallWaitingEntry,
   InternalExtensionEntry
 } from '../types';
-import { ManagerSpreadsheetRow } from '../types/managerSpreadsheet';
+import { ManagerSpreadsheetRow, ManagerLogStatus } from '../types/managerSpreadsheet';
+import { doRoNumbersMatch, mapMasterLogStatusToROStatus } from '../utils/statusSyncMapping';
 import { DEFAULT_INSPECTION_CHECKLIST } from '../data/defaultInspectionChecklist';
 import { getInitialStaffLeaveEntries } from '../data/defaultStaffLeave';
 import { getInitialServiceAppointments } from '../data/defaultAppointments';
@@ -106,6 +107,7 @@ import {
   clearAllROsFromFirestore,
   resetAllDataToCleanSlate,
   seedInitialDataIfEmpty,
+  primeKnownROStatusMap,
 } from '../lib/firestoreSync';
 import { decodeVin, decodeVinOffline } from '../utils/vinDecoder';
 
@@ -488,6 +490,7 @@ interface AppContextType {
   fetchMasterLogEntries: () => Promise<ManagerSpreadsheetRow[]>;
   restoreRepairOrdersFromMasterLog: (selectedRoNumbers?: string[]) => Promise<{ restoredCount: number; skippedCount: number }>;
   cleanupBulkRestoredROs: (keepRoNumbers: string[]) => Promise<{ removedCount: number; keptCount: number }>;
+  syncROStatusFromMasterLog: (roNumber: string, masterStatus: ManagerLogStatus) => boolean;
 }
 
 const STORAGE_KEY_PROFIT_LEDGER_PASSWORD = 'dealership_profit_ledger_password_v1';
@@ -645,6 +648,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return [];
   });
+
+  const repairOrdersRef = useRef<RepairOrder[]>(repairOrders);
+  repairOrdersRef.current = repairOrders;
+
+  useEffect(() => {
+    primeKnownROStatusMap(repairOrdersRef.current);
+  }, []);
 
   // Notifications state
   const [notifications, setNotifications] = useState<UrgentNotification[]>(() => {
@@ -3314,7 +3324,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setRepairOrders(prev => [newRO, ...prev.filter(r => r.id.trim().toUpperCase() !== newRO.id.trim().toUpperCase())]);
-    syncRepairOrder(newRO);
+    syncRepairOrder(newRO, { skipMasterLogStatusSync: true });
 
     // Auto-populate Service Manager Master RO & Parts Log
     try {
@@ -8257,6 +8267,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
+  // Sync a status change made in Service Manager Master RO & Parts Log (or Tech Quick Board)
+  // onto the matching Repair Order on the Master Dashboard, if that RO# exists on the board.
+  const syncROStatusFromMasterLog = useCallback((
+    roNumber: string,
+    masterStatus: ManagerLogStatus
+  ): boolean => {
+    const cleanRo = String(roNumber || '').trim();
+    if (!cleanRo || !masterStatus) return false;
+
+    const currentList = repairOrdersRef.current;
+    const exactKey = cleanRo.toLowerCase();
+    const targetRO =
+      currentList.find(r => String(r.id || '').trim().toLowerCase() === exactKey) ||
+      currentList.find(r => doRoNumbersMatch(r.id, cleanRo));
+
+    if (!targetRO) return false;
+
+    const mappedROStatus = mapMasterLogStatusToROStatus(masterStatus);
+    if (targetRO.status === mappedROStatus) return false;
+
+    const now = new Date().toISOString();
+    let waitingDiagnosisAt = targetRO.waitingDiagnosisAt;
+    let diagnosisStartedAt = targetRO.diagnosisStartedAt;
+
+    if (mappedROStatus === 'WAITING_DIAGNOSTICS') {
+      waitingDiagnosisAt = now;
+    } else if (mappedROStatus === 'IN_DIAG' && !diagnosisStartedAt) {
+      diagnosisStartedAt = now;
+    }
+
+    const changeSummary = `Status synced from Master Log: ${masterStatus}`;
+    const historyItem: StatusHistory = {
+      id: `hist_log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      status: mappedROStatus,
+      updatedBy: currentUser?.id || 'system',
+      updatedByName: currentUser?.name || 'Service Manager',
+      userRole: currentUser?.role || 'SERVICE_MANAGER',
+      timestamp: now,
+      notes: `Status synced from Service Manager Master Log (${masterStatus})`,
+    };
+
+    const updatedRO: RepairOrder = {
+      ...targetRO,
+      status: mappedROStatus,
+      waitingDiagnosisAt,
+      diagnosisStartedAt,
+      closedAt: undefined,
+      isArchived: false,
+      archivedAt: undefined,
+      archivedBy: undefined,
+      history: [...(targetRO.history || []), historyItem],
+      updatedAt: now,
+      lastChangeSummary: changeSummary,
+    };
+
+    setRepairOrders(prev => {
+      const next = prev.map(ro => (ro.id === targetRO.id ? updatedRO : ro));
+      repairOrdersRef.current = next;
+      try {
+        localStorage.setItem(STORAGE_KEY_ROS, JSON.stringify(next));
+        localStorage.setItem(STORAGE_KEY_ROS_BACKUP, JSON.stringify(next));
+      } catch {
+        // ignore localStorage errors
+      }
+      return next;
+    });
+
+    syncRepairOrder(updatedRO, { skipMasterLogStatusSync: true });
+    recordROChange(targetRO.id, changeSummary);
+
+    return true;
+  }, [currentUser?.id, currentUser?.name, currentUser?.role, recordROChange]);
+
   const clearAllRepairOrders = () => {
     if (currentUser.role !== 'SERVICE_MANAGER') {
       alert('Permission Denied: Only the Service Manager has permission to clear repair orders.');
@@ -8732,6 +8815,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fetchMasterLogEntries,
         restoreRepairOrdersFromMasterLog,
         cleanupBulkRestoredROs,
+        syncROStatusFromMasterLog,
       }}
     >
       {children}

@@ -12,7 +12,15 @@ import {
   Plus,
   RefreshCw,
   CheckCircle2,
-  Calculator
+  Calculator,
+  Lock,
+  Unlock,
+  Key,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  ShieldCheck,
+  X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { TechTimeCardEntry, TimeCardDayPunch } from '../types/timeCards';
@@ -29,6 +37,8 @@ import {
   normalizeTimeCardEntry,
   loadTechTimeCardsFromLocal,
   saveTechTimeCardsToLocal,
+  loadLockedTimeCardWeeksFromLocal,
+  saveLockedTimeCardWeeksToLocal,
   computeDailyTimeCardAggregates,
   buildTimeCardTechnicianRoster,
   makeTimeCardId,
@@ -149,7 +159,13 @@ function pushDatesToDailySalesActualHours(
 }
 
 export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackToDashboard }) => {
-  const { currentUser, users } = useApp();
+  const {
+    currentUser,
+    users,
+    profitLedgerPassword,
+    verifyProfitLedgerPassword,
+    updateProfitLedgerPassword
+  } = useApp();
   const isManager = currentUser.role === 'SERVICE_MANAGER';
 
   const [calculatorMode, setCalculatorMode] = useState<'TECH' | 'SCRATCHPAD'>('TECH');
@@ -194,8 +210,20 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
   const currentPeriod = useMemo(() => getWedTueWeekPeriodForDate(todayIso), [todayIso]);
 
-  // Persistent saved cards across all techs & weeks
+  // Persistent saved cards & locked pay-period weeks across all techs & weeks
   const [cards, setCards] = useState<TechTimeCardEntry[]>(() => loadTechTimeCardsFromLocal());
+  const [lockedWeeks, setLockedWeeks] = useState<string[]>(() => loadLockedTimeCardWeeksFromLocal());
+  const [temporarilyUnlockedWeeks, setTemporarilyUnlockedWeeks] = useState<Set<string>>(() => new Set());
+  const [temporarilyUnlockedCardIds, setTemporarilyUnlockedCardIds] = useState<Set<string>>(() => new Set());
+
+  // Profit Ledger Password unlock modal state
+  const [unlockModalScope, setUnlockModalScope] = useState<'WEEK' | 'CARD' | null>(null);
+  const [unlockPasswordInput, setUnlockPasswordInput] = useState('');
+  const [showUnlockPassword, setShowUnlockPassword] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
+  const [setupNewPassword, setSetupNewPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const unlockInputRef = useRef<HTMLInputElement>(null);
 
   // Custom added technician names (for techs not in Staff Management / Ledger)
   const [customTechNames, setCustomTechNames] = useState<string[]>(() => {
@@ -276,10 +304,15 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   const inFlightCloudSyncRef = useRef<number>(0);
   const lastLocalEditAtRef = useRef<number>(0);
   const latestCardsRef = useRef<TechTimeCardEntry[]>(cards);
+  const latestLockedWeeksRef = useRef<string[]>(lockedWeeks);
 
   useEffect(() => {
     latestCardsRef.current = cards;
   }, [cards]);
+
+  useEffect(() => {
+    latestLockedWeeksRef.current = lockedWeeks;
+  }, [lockedWeeks]);
 
   const flushCloudSync = useCallback(() => {
     if (pendingCloudTimerRef.current) {
@@ -291,7 +324,9 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
 
     inFlightCloudSyncRef.current += 1;
     lastLocalEditAtRef.current = Date.now();
-    Promise.resolve(syncTechTimeCardsToCloud(latestCardsRef.current)).finally(() => {
+    Promise.resolve(
+      syncTechTimeCardsToCloud(latestCardsRef.current, latestLockedWeeksRef.current)
+    ).finally(() => {
       inFlightCloudSyncRef.current = Math.max(0, inFlightCloudSyncRef.current - 1);
       lastLocalEditAtRef.current = Date.now();
     });
@@ -303,26 +338,31 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     };
   }, [flushCloudSync]);
 
-  // Real-time Firestore listener for Time Cards
+  // Real-time Firestore listener for Time Cards & locked weeks
   useEffect(() => {
-    const unsubscribe = subscribeToTechTimeCards((cloudCards) => {
+    const unsubscribe = subscribeToTechTimeCards((cloudCards, meta) => {
+      const now = Date.now();
+      if (
+        focusedInputsRef.current > 0 ||
+        hasPendingCloudWriteRef.current ||
+        pendingCloudTimerRef.current !== null ||
+        inFlightCloudSyncRef.current > 0 ||
+        now - lastLocalEditAtRef.current < 2500
+      ) {
+        return;
+      }
       if (cloudCards && Array.isArray(cloudCards)) {
-        const now = Date.now();
-        if (
-          focusedInputsRef.current > 0 ||
-          hasPendingCloudWriteRef.current ||
-          pendingCloudTimerRef.current !== null ||
-          inFlightCloudSyncRef.current > 0 ||
-          now - lastLocalEditAtRef.current < 2500
-        ) {
-          return;
-        }
         const normalized = cloudCards
           .map(c => normalizeTimeCardEntry(c))
           .filter((c): c is TechTimeCardEntry => c !== null);
         latestCardsRef.current = normalized;
         setCards(normalized);
         saveTechTimeCardsToLocal(normalized);
+      }
+      if (meta?.lockedWeeks && Array.isArray(meta.lockedWeeks)) {
+        latestLockedWeeksRef.current = meta.lockedWeeks;
+        setLockedWeeks(meta.lockedWeeks);
+        saveLockedTimeCardWeeksToLocal(meta.lockedWeeks);
       }
     });
     return () => unsubscribe();
@@ -369,10 +409,32 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
 
   const days = activeCard.days;
 
+  // Lock state for current week and current tech card
+  const isWeekLockedInStorage = lockedWeeks.includes(selectedPeriod.startDate);
+  const isCardLockedInStorage = Boolean(activeCard.isLocked);
+  const isWeekTempUnlocked = temporarilyUnlockedWeeks.has(selectedPeriod.startDate);
+  const isCardTempUnlocked = temporarilyUnlockedCardIds.has(activeCard.id);
+  const isLockedByWeek = isWeekLockedInStorage && !isWeekTempUnlocked;
+  const isLockedByCard = isCardLockedInStorage && !isCardTempUnlocked;
+  const isEffectiveLocked = isLockedByWeek || isLockedByCard;
+  const isTemporarilyUnlocked =
+    (isWeekLockedInStorage && isWeekTempUnlocked) ||
+    (isCardLockedInStorage && isCardTempUnlocked);
+
+  // Auto re-lock temporary unlocks when changing weeks or leaving Tech Time Cards tab
+  useEffect(() => {
+    setTemporarilyUnlockedWeeks(new Set());
+    setTemporarilyUnlockedCardIds(new Set());
+  }, [selectedPeriod.startDate, calculatorMode]);
+
+  useEffect(() => {
+    setTemporarilyUnlockedCardIds(new Set());
+  }, [selectedTechName]);
+
   // Daily aggregates across ALL techs
   const dailyAggregates = useMemo(() => computeDailyTimeCardAggregates(cards), [cards]);
 
-  // Weekly hours per tech for badge display in the tech selector
+  // Weekly hours & lock status per tech for badge display in the tech selector
   const techWeeklyHoursMap = useMemo(() => {
     const map = new Map<string, number>();
     cards
@@ -380,6 +442,16 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       .forEach(c => {
         const totalMin = c.days.reduce((sum, d) => sum + calculateDayPunchMinutes(d), 0);
         map.set(normalizeTechKey(c.techName), Number((totalMin / 60).toFixed(2)));
+      });
+    return map;
+  }, [cards, selectedPeriod.startDate]);
+
+  const techCardLockedMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    cards
+      .filter(c => c.weekStartDate === selectedPeriod.startDate && Boolean(c.isLocked))
+      .forEach(c => {
+        map.set(normalizeTechKey(c.techName), true);
       });
     return map;
   }, [cards, selectedPeriod.startDate]);
@@ -400,7 +472,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       );
 
       let updatedList: TechTimeCardEntry[];
-      if (!hasAnyPunch) {
+      if (!hasAnyPunch && !existing.isLocked) {
         updatedList = currentList.filter(c => c.id !== targetId);
       } else {
         const updatedCard: TechTimeCardEntry = {
@@ -423,6 +495,186 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     },
     [saveCards, selectedPeriod, selectedTechName]
   );
+
+  const persistLockedWeeks = useCallback((nextWeeks: string[]) => {
+    const deduped = Array.from(new Set(nextWeeks));
+    latestLockedWeeksRef.current = deduped;
+    setLockedWeeks(deduped);
+    saveLockedTimeCardWeeksToLocal(deduped);
+    inFlightCloudSyncRef.current += 1;
+    lastLocalEditAtRef.current = Date.now();
+    Promise.resolve(
+      syncTechTimeCardsToCloud(latestCardsRef.current, deduped)
+    ).finally(() => {
+      inFlightCloudSyncRef.current = Math.max(0, inFlightCloudSyncRef.current - 1);
+      lastLocalEditAtRef.current = Date.now();
+    });
+  }, []);
+
+  const handleOpenUnlockModal = useCallback(
+    (preferredScope?: 'WEEK' | 'CARD') => {
+      const scope = preferredScope || (isLockedByWeek ? 'WEEK' : 'CARD');
+      setUnlockModalScope(scope);
+      setUnlockPasswordInput('');
+      setUnlockError('');
+      setShowUnlockPassword(false);
+      setSetupNewPassword('');
+      setSetupConfirmPassword('');
+      setTimeout(() => {
+        unlockInputRef.current?.focus();
+      }, 80);
+    },
+    [isLockedByWeek]
+  );
+
+  const handleLockWholeWeek = () => {
+    if (isWeekLockedInStorage && !isWeekTempUnlocked) return;
+    const nextWeeks = Array.from(new Set([...lockedWeeks, selectedPeriod.startDate]));
+    setTemporarilyUnlockedWeeks(prev => {
+      const next = new Set(prev);
+      next.delete(selectedPeriod.startDate);
+      return next;
+    });
+    persistLockedWeeks(nextWeeks);
+    triggerToast(`Whole week locked (${selectedPeriod.label.replace('Pay Period: ', '')}). Profit Ledger password required to edit.`);
+  };
+
+  const handleLockTechCard = () => {
+    const currentList = latestCardsRef.current;
+    const targetId = makeTimeCardId(selectedPeriod.startDate, selectedTechName);
+    const existing = currentList.find(c => c.id === targetId) || createBlankTimeCard(selectedPeriod.startDate, selectedTechName);
+    const now = new Date().toISOString();
+    const lockedCard: TechTimeCardEntry = {
+      ...existing,
+      id: targetId,
+      weekStartDate: selectedPeriod.startDate,
+      weekEndDate: selectedPeriod.endDate,
+      weekLabel: selectedPeriod.label,
+      techName: selectedTechName.trim(),
+      isLocked: true,
+      lockedAt: now,
+      lockedBy: currentUser.name,
+      updatedAt: now,
+    };
+    const exists = currentList.some(c => c.id === targetId);
+    const updatedList = exists
+      ? currentList.map(c => (c.id === targetId ? lockedCard : c))
+      : [lockedCard, ...currentList];
+
+    setTemporarilyUnlockedCardIds(prev => {
+      const next = new Set(prev);
+      next.delete(targetId);
+      return next;
+    });
+    saveCards(updatedList, { immediate: true });
+    triggerToast(`Locked ${selectedTechName}'s week card. Profit Ledger password required to edit.`);
+  };
+
+  const handleRelock = () => {
+    setTemporarilyUnlockedWeeks(prev => {
+      const next = new Set(prev);
+      next.delete(selectedPeriod.startDate);
+      return next;
+    });
+    setTemporarilyUnlockedCardIds(prev => {
+      const next = new Set(prev);
+      next.delete(activeCard.id);
+      return next;
+    });
+    triggerToast('Time card re-locked.');
+  };
+
+  const handleRemovePermanentLock = () => {
+    if (isWeekLockedInStorage && isWeekTempUnlocked) {
+      const nextWeeks = lockedWeeks.filter(w => w !== selectedPeriod.startDate);
+      persistLockedWeeks(nextWeeks);
+      setTemporarilyUnlockedWeeks(prev => {
+        const next = new Set(prev);
+        next.delete(selectedPeriod.startDate);
+        return next;
+      });
+    }
+    if (isCardLockedInStorage && isCardTempUnlocked) {
+      const currentList = latestCardsRef.current;
+      const targetId = activeCard.id;
+      const existing = currentList.find(c => c.id === targetId);
+      if (existing) {
+        const hasAnyPunch = existing.days.some(
+          d => d.in1.trim() || d.out1.trim() || d.in2.trim() || d.out2.trim()
+        );
+        const updatedList = hasAnyPunch
+          ? currentList.map(c => {
+              if (c.id !== targetId) return c;
+              const { isLocked: _l, lockedAt: _la, lockedBy: _lb, ...rest } = c;
+              return { ...rest, updatedAt: new Date().toISOString() };
+            })
+          : currentList.filter(c => c.id !== targetId);
+        saveCards(updatedList, { immediate: true });
+      }
+      setTemporarilyUnlockedCardIds(prev => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+    }
+    triggerToast('Lock removed. You can re-lock anytime after finishing edits.');
+  };
+
+  const completeUnlockGrant = () => {
+    if (isWeekLockedInStorage) {
+      setTemporarilyUnlockedWeeks(prev => new Set(prev).add(selectedPeriod.startDate));
+    }
+    if (isCardLockedInStorage) {
+      setTemporarilyUnlockedCardIds(prev => new Set(prev).add(activeCard.id));
+    }
+    setUnlockModalScope(null);
+    setUnlockPasswordInput('');
+    setUnlockError('');
+    triggerToast('Unlocked with Profit Ledger password. Click "Done — Re-Lock" when finished.');
+  };
+
+  const handleSubmitUnlock = (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError('');
+
+    if (!profitLedgerPassword) {
+      const cleanNew = setupNewPassword.trim();
+      if (!cleanNew) {
+        setUnlockError('Please enter a Profit Ledger password.');
+        return;
+      }
+      if (cleanNew.length < 4) {
+        setUnlockError('Password must be at least 4 characters.');
+        return;
+      }
+      if (setupNewPassword !== setupConfirmPassword) {
+        setUnlockError('Passwords do not match.');
+        return;
+      }
+      const saved = updateProfitLedgerPassword(cleanNew);
+      if (!saved) {
+        setUnlockError('Failed to save password. Please try again.');
+        return;
+      }
+      completeUnlockGrant();
+      return;
+    }
+
+    if (!unlockPasswordInput.trim()) {
+      setUnlockError('Please enter your Profit Ledger password.');
+      unlockInputRef.current?.focus();
+      return;
+    }
+
+    if (!verifyProfitLedgerPassword(unlockPasswordInput)) {
+      setUnlockError('Incorrect Profit Ledger password. Please try again.');
+      setUnlockPasswordInput('');
+      unlockInputRef.current?.focus();
+      return;
+    }
+
+    completeUnlockGrant();
+  };
 
   // Security guard: restricted only to Service Manager
   if (!isManager) {
@@ -451,6 +703,10 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     field: 'in1' | 'out1' | 'in2' | 'out2',
     value: string
   ) => {
+    if (isEffectiveLocked) {
+      handleOpenUnlockModal();
+      return;
+    }
     const targetDate = days[index]?.date;
     updateActiveDays(
       prev => {
@@ -469,6 +725,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     value: string
   ) => {
     focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+    if (isEffectiveLocked) return;
     const targetDate = days[index]?.date;
     if (!value.trim()) {
       if (autoSyncActualHours && targetDate) {
@@ -489,6 +746,10 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   };
 
   const handleClearDay = (index: number) => {
+    if (isEffectiveLocked) {
+      handleOpenUnlockModal();
+      return;
+    }
     const targetDate = days[index]?.date;
     updateActiveDays(
       prev => {
@@ -502,6 +763,10 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   };
 
   const handleClearAll = () => {
+    if (isEffectiveLocked) {
+      handleOpenUnlockModal();
+      return;
+    }
     const weekDates = days.map(d => d.date);
     updateActiveDays(
       prev => prev.map(d => ({ ...d, in1: '', out1: '', in2: '', out2: '' })),
@@ -576,6 +841,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     dayIdx: number,
     field: 'in1' | 'out1' | 'in2' | 'out2'
   ) => {
+    if (isEffectiveLocked) return;
     if (e.key === 'Enter') {
       e.preventDefault();
 
@@ -1088,6 +1354,40 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                 Current Week
               </button>
             )}
+
+            {isWeekLockedInStorage ? (
+              isWeekTempUnlocked ? (
+                <button
+                  type="button"
+                  onClick={handleRelock}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="Re-lock the whole week so changes require Profit Ledger password"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Done — Re-Lock Week</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleOpenUnlockModal('WEEK')}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="Whole week is locked — enter Profit Ledger password to make changes"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Week Locked • Unlock</span>
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={handleLockWholeWeek}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 border border-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                title="Lock all technicians for this Wed–Tue pay period (Profit Ledger password required to edit)"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock Whole Week</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1102,6 +1402,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
             {techRoster.map(name => {
               const isSelected = normalizeTechKey(name) === normalizeTechKey(selectedTechName);
               const hrs = techWeeklyHoursMap.get(normalizeTechKey(name)) || 0;
+              const isPillLocked = isWeekLockedInStorage || techCardLockedMap.get(normalizeTechKey(name));
               return (
                 <button
                   key={name}
@@ -1115,6 +1416,9 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
+                  {isPillLocked && (
+                    <Lock className={`w-3 h-3 ${isSelected ? 'text-amber-300' : 'text-amber-600'}`} />
+                  )}
                   <span>{name}</span>
                   {hrs > 0 && (
                     <span
@@ -1175,8 +1479,22 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       {/* Primary Result Banner with Tech Total & Combined Shop Total */}
       <div className="bg-white p-4 rounded-xl border-2 border-slate-900 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            {selectedTechName} — Weekly Hours
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              {selectedTechName} — Weekly Hours
+            </span>
+            {isEffectiveLocked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                <Lock className="w-3 h-3" />
+                <span>{isLockedByWeek ? 'Whole Week Locked' : 'Card Locked'}</span>
+              </span>
+            )}
+            {isTemporarilyUnlocked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300">
+                <Unlock className="w-3 h-3" />
+                <span>Unlocked for Editing</span>
+              </span>
+            )}
           </div>
           <div className="text-xs text-slate-500 font-medium mt-0.5">
             {formatMinutesToHoursMins(totalWeeklyMinutes)} exact • Combined Shop Total this week:{' '}
@@ -1184,8 +1502,8 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
           </div>
         </div>
 
-        <div className="flex items-center gap-5">
-          <div className="flex items-baseline gap-2">
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-baseline gap-2 mr-2">
             <span className="text-4xl font-black text-emerald-700 font-mono tracking-tight">
               {totalWeeklyHours.toFixed(2)}
             </span>
@@ -1194,17 +1512,104 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
 
           <div className="h-8 w-px bg-slate-200 hidden sm:block" />
 
-          <button
-            type="button"
-            onClick={handleClearAll}
-            className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-2 transition-all cursor-pointer shadow-2xs hover:shadow"
-            title="Clear this technician's punches for this week"
-          >
-            <Trash2 className="w-3.5 h-3.5 text-slate-300" />
-            <span>Clear Tech Week</span>
-          </button>
+          {isEffectiveLocked ? (
+            <button
+              type="button"
+              onClick={() => handleOpenUnlockModal()}
+              className="px-4 py-2 rounded-lg text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center gap-2 transition-all cursor-pointer shadow-2xs"
+              title="Enter Profit Ledger password to unlock and edit"
+            >
+              <Key className="w-3.5 h-3.5" />
+              <span>Unlock with Password</span>
+            </button>
+          ) : (
+            <>
+              {isTemporarilyUnlocked ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRelock}
+                    className="px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                    title="Re-lock now"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Done — Re-Lock</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRemovePermanentLock}
+                    className="px-3 py-2 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-all cursor-pointer"
+                    title="Keep this week unlocked without requiring a password"
+                  >
+                    Remove Lock
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLockTechCard}
+                  className="px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Lock this technician's 7-day card once hours are entered"
+                >
+                  <Lock className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Lock Card</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleClearAll}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-2 transition-all cursor-pointer shadow-2xs hover:shadow"
+                title="Clear this technician's punches for this week"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-slate-300" />
+                <span>Clear Tech Week</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {/* Lock Status Strip */}
+      {isEffectiveLocked && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {isLockedByWeek
+                ? `This pay period (${selectedPeriod.label.replace('Pay Period: ', '')}) is locked. Click any box or Unlock to enter your Profit Ledger password before making changes.`
+                : `${selectedTechName}'s time card is locked. Enter your Profit Ledger password to make any changes.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleOpenUnlockModal()}
+            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>Unlock to Edit</span>
+          </button>
+        </div>
+      )}
+
+      {isTemporarilyUnlocked && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              Unlocked via Profit Ledger password. Changes auto-save and the card automatically re-locks when you switch weeks or leave this screen.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRelock}
+            className="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Done — Re-Lock</span>
+          </button>
+        </div>
+      )}
 
       {/* 7-DAY TIME CLOCK CALCULATOR (IN - OUT - IN - OUT) */}
       <div className="bg-white rounded-xl border-2 border-slate-800 shadow-sm overflow-hidden">
@@ -1282,18 +1687,34 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         id={`punch-input-${idx * 4 + 0}`}
                         type="text"
                         inputMode="numeric"
+                        readOnly={isEffectiveLocked}
                         value={day.in1}
+                        onClick={() => {
+                          if (isEffectiveLocked) handleOpenUnlockModal();
+                        }}
                         onChange={e => handlePunchChange(idx, 'in1', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'in1', e.target.value)}
                         onKeyDown={e => handleKeyDown(e, idx, 'in1')}
                         onFocus={e => {
+                          if (isEffectiveLocked) {
+                            e.target.blur();
+                            return;
+                          }
                           focusedInputsRef.current += 1;
                           e.target.select();
                         }}
                         placeholder="00:00"
                         maxLength={5}
-                        className="w-24 text-xs font-mono font-bold px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-center text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none shadow-2xs"
-                        title={`${day.dayName} (${day.date}) Shift 1 IN (Press Enter to advance)`}
+                        className={`w-24 text-xs font-mono font-bold px-2 py-1.5 border rounded-lg text-center focus:outline-none shadow-2xs ${
+                          isEffectiveLocked
+                            ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                            : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-emerald-500'
+                        }`}
+                        title={
+                          isEffectiveLocked
+                            ? 'Locked — click to unlock with Profit Ledger password'
+                            : `${day.dayName} (${day.date}) Shift 1 IN (Press Enter to advance)`
+                        }
                       />
                     </td>
 
@@ -1303,18 +1724,34 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         id={`punch-input-${idx * 4 + 1}`}
                         type="text"
                         inputMode="numeric"
+                        readOnly={isEffectiveLocked}
                         value={day.out1}
+                        onClick={() => {
+                          if (isEffectiveLocked) handleOpenUnlockModal();
+                        }}
                         onChange={e => handlePunchChange(idx, 'out1', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'out1', e.target.value)}
                         onKeyDown={e => handleKeyDown(e, idx, 'out1')}
                         onFocus={e => {
+                          if (isEffectiveLocked) {
+                            e.target.blur();
+                            return;
+                          }
                           focusedInputsRef.current += 1;
                           e.target.select();
                         }}
                         placeholder="00:00"
                         maxLength={5}
-                        className="w-24 text-xs font-mono font-bold px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-center text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none shadow-2xs"
-                        title={`${day.dayName} (${day.date}) Shift 1 OUT (Press Enter to advance)`}
+                        className={`w-24 text-xs font-mono font-bold px-2 py-1.5 border rounded-lg text-center focus:outline-none shadow-2xs ${
+                          isEffectiveLocked
+                            ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                            : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-emerald-500'
+                        }`}
+                        title={
+                          isEffectiveLocked
+                            ? 'Locked — click to unlock with Profit Ledger password'
+                            : `${day.dayName} (${day.date}) Shift 1 OUT (Press Enter to advance)`
+                        }
                       />
                     </td>
 
@@ -1324,18 +1761,34 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         id={`punch-input-${idx * 4 + 2}`}
                         type="text"
                         inputMode="numeric"
+                        readOnly={isEffectiveLocked}
                         value={day.in2}
+                        onClick={() => {
+                          if (isEffectiveLocked) handleOpenUnlockModal();
+                        }}
                         onChange={e => handlePunchChange(idx, 'in2', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'in2', e.target.value)}
                         onKeyDown={e => handleKeyDown(e, idx, 'in2')}
                         onFocus={e => {
+                          if (isEffectiveLocked) {
+                            e.target.blur();
+                            return;
+                          }
                           focusedInputsRef.current += 1;
                           e.target.select();
                         }}
                         placeholder="00:00"
                         maxLength={5}
-                        className="w-24 text-xs font-mono font-bold px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-center text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none shadow-2xs"
-                        title={`${day.dayName} (${day.date}) Shift 2 IN (Press Enter to advance)`}
+                        className={`w-24 text-xs font-mono font-bold px-2 py-1.5 border rounded-lg text-center focus:outline-none shadow-2xs ${
+                          isEffectiveLocked
+                            ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                            : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-emerald-500'
+                        }`}
+                        title={
+                          isEffectiveLocked
+                            ? 'Locked — click to unlock with Profit Ledger password'
+                            : `${day.dayName} (${day.date}) Shift 2 IN (Press Enter to advance)`
+                        }
                       />
                     </td>
 
@@ -1345,18 +1798,34 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         id={`punch-input-${idx * 4 + 3}`}
                         type="text"
                         inputMode="numeric"
+                        readOnly={isEffectiveLocked}
                         value={day.out2}
+                        onClick={() => {
+                          if (isEffectiveLocked) handleOpenUnlockModal();
+                        }}
                         onChange={e => handlePunchChange(idx, 'out2', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'out2', e.target.value)}
                         onKeyDown={e => handleKeyDown(e, idx, 'out2')}
                         onFocus={e => {
+                          if (isEffectiveLocked) {
+                            e.target.blur();
+                            return;
+                          }
                           focusedInputsRef.current += 1;
                           e.target.select();
                         }}
                         placeholder="00:00"
                         maxLength={5}
-                        className="w-24 text-xs font-mono font-bold px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-center text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none shadow-2xs"
-                        title={`${day.dayName} (${day.date}) Shift 2 OUT (Press Enter to advance)`}
+                        className={`w-24 text-xs font-mono font-bold px-2 py-1.5 border rounded-lg text-center focus:outline-none shadow-2xs ${
+                          isEffectiveLocked
+                            ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                            : 'bg-white border-slate-300 text-slate-900 focus:ring-2 focus:ring-emerald-500'
+                        }`}
+                        title={
+                          isEffectiveLocked
+                            ? 'Locked — click to unlock with Profit Ledger password'
+                            : `${day.dayName} (${day.date}) Shift 2 OUT (Press Enter to advance)`
+                        }
                       />
                     </td>
 
@@ -1395,15 +1864,26 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
 
                     {/* Row Clear */}
                     <td className="px-2 py-2 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleClearDay(idx)}
-                        disabled={!day.in1 && !day.out1 && !day.in2 && !day.out2}
-                        className="p-1.5 rounded text-slate-400 hover:text-slate-700 disabled:opacity-20 hover:bg-slate-100 transition-colors cursor-pointer"
-                        title="Clear day"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
+                      {isEffectiveLocked ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenUnlockModal()}
+                          className="p-1.5 rounded text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition-colors cursor-pointer"
+                          title="Locked — click to unlock with Profit Ledger password"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleClearDay(idx)}
+                          disabled={!day.in1 && !day.out1 && !day.in2 && !day.out2}
+                          className="p-1.5 rounded text-slate-400 hover:text-slate-700 disabled:opacity-20 hover:bg-slate-100 transition-colors cursor-pointer"
+                          title="Clear day"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -1440,9 +1920,13 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                     type="button"
                     onClick={handleClearAll}
                     className="text-slate-400 hover:text-slate-200 transition-colors p-1 cursor-pointer"
-                    title="Clear all punches for this tech"
+                    title={isEffectiveLocked ? 'Locked — click to unlock with Profit Ledger password' : 'Clear all punches for this tech'}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {isEffectiveLocked ? (
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </td>
               </tr>
@@ -1510,17 +1994,178 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
           <span>to advance to the next punch</span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleClearAll}
-          className="px-4 py-2 rounded-xl text-xs font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 flex items-center gap-2 transition-colors cursor-pointer shadow-2xs"
-          title="Clear all inputs for this tech and week"
-        >
-          <Trash2 className="w-3.5 h-3.5 text-slate-500" />
-          <span>Clear Tech Week</span>
-        </button>
+        {isEffectiveLocked ? (
+          <button
+            type="button"
+            onClick={() => handleOpenUnlockModal()}
+            className="px-4 py-2 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center gap-2 transition-colors cursor-pointer shadow-2xs"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>Unlock Week with Profit Ledger Password</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleClearAll}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 flex items-center gap-2 transition-colors cursor-pointer shadow-2xs"
+            title="Clear all inputs for this tech and week"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+            <span>Clear Tech Week</span>
+          </button>
+        )}
       </div>
         </>
+      )}
+
+      {/* Profit Ledger Password Unlock Modal */}
+      {unlockModalScope !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setUnlockModalScope(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-slate-800/90 px-6 py-4 border-b border-slate-700 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-white tracking-tight">
+                    {profitLedgerPassword
+                      ? 'Unlock Time Card'
+                      : 'Set Profit Ledger Password'}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    {unlockModalScope === 'WEEK'
+                      ? `Pay Period: ${selectedPeriod.label.replace('Pay Period: ', '')}`
+                      : `${selectedTechName} • ${selectedPeriod.label.replace('Pay Period: ', '')}`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnlockModalScope(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/60 transition-colors cursor-pointer"
+                aria-label="Close unlock dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitUnlock} className="p-6 space-y-4">
+              {profitLedgerPassword ? (
+                <>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Enter your <span className="font-bold text-emerald-400">Profit Ledger password</span> to unlock and edit hours for this week.
+                  </p>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+                      Profit Ledger Password
+                    </label>
+                    <div className="relative">
+                      <Key className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        ref={unlockInputRef}
+                        type={showUnlockPassword ? 'text' : 'password'}
+                        value={unlockPasswordInput}
+                        onChange={(e) => {
+                          setUnlockPasswordInput(e.target.value);
+                          setUnlockError('');
+                        }}
+                        placeholder="Enter Profit Ledger password..."
+                        className="w-full pl-9 pr-10 py-2.5 bg-slate-800 border border-slate-600 rounded-xl text-sm font-bold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUnlockPassword(prev => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        tabIndex={-1}
+                      >
+                        {showUnlockPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-amber-300 leading-relaxed">
+                    No Profit Ledger password is set on this device yet. Create your Profit Ledger password below to unlock this time card and protect future edits:
+                  </p>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">
+                        New Profit Ledger Password / PIN
+                      </label>
+                      <input
+                        ref={unlockInputRef}
+                        type="password"
+                        value={setupNewPassword}
+                        onChange={(e) => {
+                          setSetupNewPassword(e.target.value);
+                          setUnlockError('');
+                        }}
+                        placeholder="At least 4 characters..."
+                        className="w-full px-3 py-2 bg-slate-800 border border-slate-600 rounded-xl text-sm font-bold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        autoFocus
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">
+                        Confirm Password / PIN
+                      </label>
+                      <input
+                        type="password"
+                        value={setupConfirmPassword}
+                        onChange={(e) => {
+                          setSetupConfirmPassword(e.target.value);
+                          setUnlockError('');
+                        }}
+                        placeholder="Re-enter password..."
+                        className="w-full px-3 py-2 bg-slate-800 border border-slate-600 rounded-xl text-sm font-bold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {unlockError && (
+                <div className="flex items-center gap-2 text-xs font-bold text-red-300 bg-red-950/60 border border-red-800/80 px-3 py-2 rounded-lg">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>{unlockError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setUnlockModalScope(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center gap-1.5 cursor-pointer shadow-lg"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>{profitLedgerPassword ? 'Unlock Week' : 'Save Password & Unlock'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -15,10 +15,25 @@ import {
   runTransaction
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import { RepairOrder, User, UrgentNotification, ShopChatMessage, Customer, StandaloneQuote } from '../types';
+import { RepairOrder, ROStatus, User, UrgentNotification, ShopChatMessage, Customer, StandaloneQuote } from '../types';
+import { ManagerSpreadsheetRow } from '../types/managerSpreadsheet';
+import { doRoNumbersMatch, mapROStatusToMasterLogStatus, normalizeRoKey } from '../utils/statusSyncMapping';
 import { ProfitabilityWeek } from '../types/employeeProfitability';
 import { DailySalesRecord } from '../types/dailySales';
 import { TechTimeCardEntry } from '../types/timeCards';
+
+const STORAGE_KEY_MANAGER_SPREADSHEET = 'dealership_service_manager_ro_parts_spreadsheet_v2';
+const lastKnownROStatusMap = new Map<string, ROStatus>();
+
+export function primeKnownROStatusMap(ros: RepairOrder[]) {
+  if (!Array.isArray(ros)) return;
+  ros.forEach((ro) => {
+    const key = normalizeRoKey(ro?.id);
+    if (key && ro?.status && !lastKnownROStatusMap.has(key)) {
+      lastKnownROStatusMap.set(key, ro.status);
+    }
+  });
+}
 
 // Collection references
 export const REPAIR_ORDERS_COL = 'repairOrders';
@@ -116,6 +131,9 @@ export function subscribeToRepairOrders(callback: (ros: RepairOrder[]) => void) 
       const key = String(data?.id || docSnap.id).trim();
       if (key) {
         byId.set(key, { ...data, id: key });
+        if (data?.status) {
+          lastKnownROStatusMap.set(normalizeRoKey(key), data.status);
+        }
       }
     });
     const ros = Array.from(byId.values());
@@ -308,12 +326,110 @@ export function sanitizeForFirestore<T>(val: T): T {
   return clean as T;
 }
 
-// Save or update a repair order
-export async function syncRepairOrder(ro: RepairOrder): Promise<boolean> {
+// Update existing matching row(s) in Service Manager Master RO & Parts Log when an RO status changes
+export async function syncMasterLogRowStatusByRoNumber(
+  roNumber: string,
+  roStatus: ROStatus
+): Promise<boolean> {
+  const cleanRo = String(roNumber || '').trim();
+  if (!cleanRo || !roStatus) return false;
+  const now = new Date().toISOString();
+
+  // Keep localStorage copy synchronized immediately so switching views reflects without lag
   try {
+    const localRaw = localStorage.getItem(STORAGE_KEY_MANAGER_SPREADSHEET);
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw);
+      if (Array.isArray(parsed)) {
+        let localChanged = false;
+        const updatedLocal = parsed.map((row: ManagerSpreadsheetRow) => {
+          if (!doRoNumbersMatch(row?.roNumber, cleanRo)) return row;
+          const nextStatus = mapROStatusToMasterLogStatus(roStatus, row?.status);
+          if (row.status === nextStatus) return row;
+          localChanged = true;
+          return {
+            ...row,
+            status: nextStatus,
+            updatedAt: now,
+          };
+        });
+        if (localChanged) {
+          localStorage.setItem(STORAGE_KEY_MANAGER_SPREADSHEET, JSON.stringify(updatedLocal));
+        }
+      }
+    }
+  } catch {
+    // ignore localStorage errors
+  }
+
+  try {
+    const docRef = doc(db, SETTINGS_COL, SHOP_SETTINGS_DOC);
+    let updatedInCloud = false;
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as ShopSettings;
+      const existingRows = Array.isArray(data?.managerROPartsSpreadsheet)
+        ? data.managerROPartsSpreadsheet
+        : [];
+      if (existingRows.length === 0) return;
+
+      let changed = false;
+      const updatedRows = existingRows.map((row: any) => {
+        if (!doRoNumbersMatch(row?.roNumber, cleanRo)) return row;
+        const nextStatus = mapROStatusToMasterLogStatus(roStatus, row?.status);
+        if (row.status === nextStatus) return row;
+        changed = true;
+        return sanitizeForFirestore({
+          ...row,
+          status: nextStatus,
+          updatedAt: now,
+        });
+      });
+
+      if (!changed) return;
+
+      updatedInCloud = true;
+      tx.set(
+        docRef,
+        sanitizeForFirestore({
+          managerROPartsSpreadsheet: updatedRows,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+    });
+
+    return updatedInCloud;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${SETTINGS_COL}/${SHOP_SETTINGS_DOC}`);
+    return false;
+  }
+}
+
+// Save or update a repair order
+export async function syncRepairOrder(
+  ro: RepairOrder,
+  options?: { skipMasterLogStatusSync?: boolean }
+): Promise<boolean> {
+  try {
+    const roKey = normalizeRoKey(ro?.id);
+    const prevStatus = roKey ? lastKnownROStatusMap.get(roKey) : undefined;
+    if (roKey && ro?.status) {
+      lastKnownROStatusMap.set(roKey, ro.status);
+    }
+
     const cleanRO = sanitizeForFirestore(ro);
     const docRef = doc(db, REPAIR_ORDERS_COL, ro.id);
     await setDoc(docRef, cleanRO, { merge: true });
+
+    if (!options?.skipMasterLogStatusSync && prevStatus !== undefined && prevStatus !== ro.status) {
+      syncMasterLogRowStatusByRoNumber(ro.id, ro.status).catch((err) => {
+        console.warn('Failed to mirror RO status change to Service Manager Master Log:', err);
+      });
+    }
+
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `${REPAIR_ORDERS_COL}/${ro.id}`);
@@ -880,15 +996,22 @@ export function subscribeToDailySales(callback: (records: DailySalesRecord[] | n
 }
 
 /**
- * Persists Technician Weekly Time Cards to Firestore under settings/techTimeCards
+ * Persists Technician Weekly Time Cards (and optional locked week start dates) to Firestore under settings/techTimeCards
  */
-export async function syncTechTimeCardsToCloud(cards: TechTimeCardEntry[]): Promise<boolean> {
+export async function syncTechTimeCardsToCloud(
+  cards: TechTimeCardEntry[],
+  lockedWeeks?: string[]
+): Promise<boolean> {
   try {
     const docRef = doc(db, SETTINGS_COL, TECH_TIME_CARDS_DOC);
-    const cleanData = sanitizeForFirestore({
+    const payload: Record<string, any> = {
       cards,
       updatedAt: new Date().toISOString()
-    });
+    };
+    if (Array.isArray(lockedWeeks)) {
+      payload.lockedWeeks = Array.from(new Set(lockedWeeks));
+    }
+    const cleanData = sanitizeForFirestore(payload);
     await setDoc(docRef, cleanData, { merge: true });
     return true;
   } catch (err) {
@@ -900,13 +1023,22 @@ export async function syncTechTimeCardsToCloud(cards: TechTimeCardEntry[]): Prom
 /**
  * Real-time listener for Technician Weekly Time Cards in Firestore.
  */
-export function subscribeToTechTimeCards(callback: (cards: TechTimeCardEntry[] | null) => void) {
+export function subscribeToTechTimeCards(
+  callback: (cards: TechTimeCardEntry[] | null, meta?: { lockedWeeks?: string[] }) => void
+) {
   const docRef = doc(db, SETTINGS_COL, TECH_TIME_CARDS_DOC);
   return onSnapshot(docRef, (snapshot) => {
     if (snapshot.exists()) {
       const data = snapshot.data();
+      const lockedWeeks = Array.isArray(data?.lockedWeeks)
+        ? data.lockedWeeks.filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0)
+        : undefined;
       if (Array.isArray(data?.cards)) {
-        callback(data.cards as TechTimeCardEntry[]);
+        callback(data.cards as TechTimeCardEntry[], { lockedWeeks });
+        return;
+      }
+      if (lockedWeeks) {
+        callback([], { lockedWeeks });
         return;
       }
     }

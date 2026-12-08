@@ -88,7 +88,7 @@ const QUICK_NOTE_CHIPS = [
 ];
 
 export const TechQuickStatusBoard: React.FC = () => {
-  const { currentUser } = useApp();
+  const { currentUser, syncROStatusFromMasterLog } = useApp();
 
   const [rows, setRows] = useState<ManagerSpreadsheetRow[]>(() => {
     try {
@@ -245,6 +245,9 @@ export const TechQuickStatusBoard: React.FC = () => {
       status: nextStatus,
       techStatusUpdatedAt: now
     });
+    if (row.roNumber && row.status !== nextStatus) {
+      syncROStatusFromMasterLog(row.roNumber, nextStatus);
+    }
   };
 
   const handleSaveNote = useCallback(
