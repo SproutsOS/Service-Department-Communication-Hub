@@ -52,8 +52,21 @@ import {
 } from '../utils/employeeProfitabilityCalculations';
 import { formatCurrency } from '../utils/formatters';
 import { printIsolatedDocument } from '../utils/printUtils';
-import { syncProfitabilityWeeksToCloud, subscribeToProfitabilityWeeks } from '../lib/firestoreSync';
+import {
+  syncProfitabilityWeeksToCloud,
+  subscribeToProfitabilityWeeks,
+  subscribeToTechTimeCards
+} from '../lib/firestoreSync';
 import { FlagHoursReconciliationReport } from './FlagHoursReconciliationReport';
+import { TechTimeCardEntry } from '../types/timeCards';
+import {
+  loadTechTimeCardsFromLocal,
+  normalizeTimeCardEntry,
+  normalizeTechKey,
+  computeCardWeeklyHours,
+  applyTimeCardActualHoursToWeeks
+} from '../utils/timeCardCalculations';
+import { getWedTueWeekPeriodForDate } from '../utils/dailySalesCalculations';
 
 const STORAGE_KEY_PROFITABILITY_WEEKS = 'dealership_employee_profitability_weeks_v5_techs_only';
 
@@ -65,6 +78,12 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
   onBackToDashboard 
 }) => {
   const { users, lockProfitLedger, openProfitLedgerPasswordModal } = useApp();
+
+  const [timeCards, setTimeCards] = useState<TechTimeCardEntry[]>(() => loadTechTimeCardsFromLocal());
+  const latestTimeCardsRef = useRef<TechTimeCardEntry[]>(timeCards);
+  useEffect(() => {
+    latestTimeCardsRef.current = timeCards;
+  }, [timeCards]);
 
   // Load weeks from persistent storage, ensuring user-added Profitability Ledger employees appear across all weeks
   const [weeks, setWeeks] = useState<ProfitabilityWeek[]>(() => {
@@ -81,7 +100,11 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
       // ignore
     }
     const cleaned = removeSampleEmployees(rawWeeks);
-    return ensureMasterRosterOnAllWeeks(cleaned);
+    const syncedRoster = ensureMasterRosterOnAllWeeks(cleaned);
+    return applyTimeCardActualHoursToWeeks(syncedRoster, loadTechTimeCardsFromLocal(), {
+      includeZeroWhenCardPresent: false,
+      skipLockedWeeks: true
+    }).weeks;
   });
 
   // Active view tab: 'SPREADSHEET' | 'COMPARISON' | 'RUNNING_TOTALS' | 'RECONCILIATION'
@@ -226,22 +249,83 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
         }
         const cleaned = removeSampleEmployees(cloudWeeks);
         const syncedRoster = ensureMasterRosterOnAllWeeks(cleaned);
-        latestWeeksRef.current = syncedRoster;
-        setWeeks(syncedRoster);
+        const applied = applyTimeCardActualHoursToWeeks(syncedRoster, latestTimeCardsRef.current, {
+          includeZeroWhenCardPresent: false,
+          skipLockedWeeks: true
+        });
+        latestWeeksRef.current = applied.weeks;
+        setWeeks(applied.weeks);
         try {
-          localStorage.setItem(STORAGE_KEY_PROFITABILITY_WEEKS, JSON.stringify(syncedRoster));
+          localStorage.setItem(STORAGE_KEY_PROFITABILITY_WEEKS, JSON.stringify(applied.weeks));
         } catch {
           // ignore
         }
+        if (applied.updatedRowsCount > 0) {
+          saveWeeks(applied.weeks, { immediate: false });
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, [saveWeeks]);
+
+  // Real-time listener for Tech Time Cards so each tech's actual hours stay synced
+  useEffect(() => {
+    const unsubscribe = subscribeToTechTimeCards((cloudCards) => {
+      if (cloudCards && Array.isArray(cloudCards)) {
+        const normalized = cloudCards
+          .map(c => normalizeTimeCardEntry(c))
+          .filter((c): c is TechTimeCardEntry => c !== null);
+        latestTimeCardsRef.current = normalized;
+        setTimeCards(normalized);
       }
     });
     return () => unsubscribe();
   }, []);
 
+  // Automatically reflect saved Tech Time Card hours into unlocked Profit Ledger weeks
+  useEffect(() => {
+    if (
+      focusedInputsRef.current > 0 ||
+      hasPendingCloudWriteRef.current ||
+      inFlightCloudSyncRef.current > 0
+    ) {
+      return;
+    }
+    const applied = applyTimeCardActualHoursToWeeks(latestWeeksRef.current, timeCards, {
+      includeZeroWhenCardPresent: false,
+      skipLockedWeeks: true
+    });
+    if (applied.updatedRowsCount > 0) {
+      saveWeeks(applied.weeks, { immediate: false });
+    }
+  }, [timeCards, saveWeeks]);
+
   // Active week object
   const activeWeek = useMemo(() => {
     return weeks.find(w => w.id === selectedWeekId) || weeks[0] || null;
   }, [weeks, selectedWeekId]);
+
+  // Lookup map of Tech Time Card weekly hours for the active pay period
+  const activeWeekTimeCardHoursMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!activeWeek) return map;
+    const weekStart =
+      (activeWeek.weekStartDate && activeWeek.weekStartDate.trim()) ||
+      getWedTueWeekPeriodForDate(activeWeek.weekEndingDate).startDate;
+
+    timeCards.forEach(card => {
+      if (!card || !card.weekStartDate || !card.techName) return;
+      const cardStart = getWedTueWeekPeriodForDate(card.weekStartDate).startDate;
+      if (cardStart === weekStart) {
+        const hrs = computeCardWeeklyHours(card);
+        const key = normalizeTechKey(card.techName);
+        if (key && hrs > 0) {
+          map.set(key, Number(((map.get(key) || 0) + hrs).toFixed(2)));
+        }
+      }
+    });
+    return map;
+  }, [activeWeek, timeCards]);
 
   // Compute active week summary
   const activeWeekSummary = useMemo(() => {
@@ -418,7 +502,12 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
       notes: 'Wednesday through Tuesday payroll period'
     };
 
-    const updatedWeeks = [newWeek, ...weeks];
+    const hydratedNewWeek = applyTimeCardActualHoursToWeeks([newWeek], timeCards, {
+      includeZeroWhenCardPresent: false,
+      skipLockedWeeks: false
+    }).weeks[0];
+
+    const updatedWeeks = [hydratedNewWeek, ...weeks];
     saveWeeks(updatedWeeks);
     setSelectedWeekId(newWeekId);
     triggerSaveToast(`Created new pay period with rolled-over roster: ${label}`);
@@ -446,6 +535,26 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
     const synced = ensureMasterRosterOnAllWeeks(weeks);
     saveWeeks(synced);
     triggerSaveToast('✓ Employee roster synchronized across all weekly pay periods!');
+  };
+
+  // Explicit 1-click sync of Tech Time Card actual hours for the active week
+  const handleSyncActualHoursFromTimeCards = () => {
+    if (!activeWeek) return;
+    if (activeWeekTimeCardHoursMap.size === 0) {
+      triggerSaveToast(`No saved Time Card hours found for ${activeWeek.weekLabel}.`);
+      return;
+    }
+    const result = applyTimeCardActualHoursToWeeks(latestWeeksRef.current, timeCards, {
+      onlyWeekId: activeWeek.id,
+      includeZeroWhenCardPresent: true,
+      skipLockedWeeks: false
+    });
+    if (result.updatedRowsCount > 0) {
+      saveWeeks(result.weeks);
+      triggerSaveToast(`Synced Actual Hours from Time Cards for ${result.updatedRowsCount} technician(s).`);
+    } else {
+      triggerSaveToast(`Actual Hours already match Time Cards (${result.matchedRowsCount} matched).`);
+    }
   };
 
   // CSV Export download
@@ -686,6 +795,16 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                   <span>+ New Week</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={handleSyncActualHoursFromTimeCards}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                  title="Pull each technician's logged weekly hours from Tech Time Cards into Actual Hrs"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Sync Time Card Hrs</span>
+                </button>
+
 
                 {weeks.length > 1 && (
                   <button
@@ -875,7 +994,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                       </th>
                       <th className="py-2.5 px-3">Pay Type</th>
                       <th 
-                        className="py-2 px-1.5 text-right cursor-pointer hover:bg-slate-800 whitespace-normal w-16"
+                        className="py-2 px-2 text-right cursor-pointer hover:bg-slate-800 whitespace-normal min-w-[96px]"
                         onClick={() => handleSortClick('actualHours')}
                       >
                         <div className="flex items-center justify-end gap-1">
@@ -1050,40 +1169,71 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                             </td>
 
                             {/* Actual Hours (Clock Hours) */}
-                            <td className="py-1.5 px-1.5 text-right w-16">
-                              <input
-                                type="number"
-                                step="any"
-                                value={
-                                  actualHoursDrafts[r.id] !== undefined
-                                    ? actualHoursDrafts[r.id]
-                                    : (r.actualHours ? String(r.actualHours) : '')
-                                }
-                                onFocus={() => {
-                                  focusedInputsRef.current += 1;
-                                  setActualHoursDrafts(prev => ({
-                                    ...prev,
-                                    [r.id]: r.actualHours ? String(r.actualHours) : ''
-                                  }));
-                                }}
-                                onChange={(e) => {
-                                  const raw = e.target.value;
-                                  setActualHoursDrafts(prev => ({ ...prev, [r.id]: raw }));
-                                  const parsed = raw.trim() === '' ? 0 : (Number(raw) || 0);
-                                  handleUpdateRow(r.id, { actualHours: parsed }, { immediate: false });
-                                }}
-                                onBlur={() => {
-                                  focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
-                                  setActualHoursDrafts(prev => {
-                                    const next = { ...prev };
-                                    delete next[r.id];
-                                    return next;
-                                  });
-                                  flushCloudSync();
-                                }}
-                                aria-label={`Actual hours for ${r.name}`}
-                                className="w-14 px-1.5 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
-                              />
+                            <td className="py-1.5 px-2 text-right min-w-[96px]">
+                              {(() => {
+                                const tcHours = activeWeekTimeCardHoursMap.get(normalizeTechKey(r.name));
+                                const hasTcHours = tcHours !== undefined && tcHours > 0;
+                                const isTcSynced = hasTcHours && Math.abs((Number(r.actualHours) || 0) - tcHours) <= 0.01;
+                                return (
+                                  <div className="flex items-center justify-end gap-1">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={
+                                        actualHoursDrafts[r.id] !== undefined
+                                          ? actualHoursDrafts[r.id]
+                                          : (r.actualHours ? String(r.actualHours) : '')
+                                      }
+                                      onFocus={() => {
+                                        focusedInputsRef.current += 1;
+                                        setActualHoursDrafts(prev => ({
+                                          ...prev,
+                                          [r.id]: r.actualHours ? String(r.actualHours) : ''
+                                        }));
+                                      }}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        setActualHoursDrafts(prev => ({ ...prev, [r.id]: raw }));
+                                        const parsed = raw.trim() === '' ? 0 : (Number(raw) || 0);
+                                        handleUpdateRow(r.id, { actualHours: parsed }, { immediate: false });
+                                      }}
+                                      onBlur={() => {
+                                        focusedInputsRef.current = Math.max(0, focusedInputsRef.current - 1);
+                                        setActualHoursDrafts(prev => {
+                                          const next = { ...prev };
+                                          delete next[r.id];
+                                          return next;
+                                        });
+                                        flushCloudSync();
+                                      }}
+                                      aria-label={`Actual hours for ${r.name}`}
+                                      className="w-14 px-1.5 py-1 text-right font-mono font-bold bg-white/70 hover:bg-white focus:bg-white border border-slate-200 hover:border-slate-300 focus:border-blue-500 rounded text-slate-900 focus:outline-hidden"
+                                    />
+                                    {hasTcHours && (
+                                      isTcSynced ? (
+                                        <span
+                                          className="text-[9px] font-bold text-emerald-700 shrink-0 select-none"
+                                          title={`Synced from Tech Time Card (${tcHours.toFixed(2)} hrs)`}
+                                        >
+                                          ✓ TC
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleUpdateRow(r.id, { actualHours: tcHours }, { immediate: true });
+                                            triggerSaveToast(`Updated ${r.name}'s Actual Hrs to ${tcHours.toFixed(2)}h from Time Card.`);
+                                          }}
+                                          className="text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 px-1 py-0.5 rounded border border-amber-300 shrink-0 cursor-pointer"
+                                          title={`Tech Time Card has ${tcHours.toFixed(2)} hrs — click to apply`}
+                                        >
+                                          TC: {tcHours.toFixed(1)}h
+                                        </button>
+                                      )
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Flagged Hours (Billed / Produced) */}
@@ -1494,7 +1644,7 @@ export const EmployeeProfitabilityLedger: React.FC<EmployeeProfitabilityLedgerPr
                           WEEK TOTALS ({computedRows.length})
                         </td>
                         <td className="py-3 px-3 text-slate-400">--</td>
-                        <td className="py-3 px-1.5 text-right text-white w-16">
+                        <td className="py-3 px-2 text-right text-white min-w-[96px]">
                           {activeWeekSummary.totalActualHours.toFixed(1)}h
                         </td>
                         <td className="py-3 px-3 text-right text-white">

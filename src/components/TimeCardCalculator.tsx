@@ -42,20 +42,27 @@ import {
   computeDailyTimeCardAggregates,
   buildTimeCardTechnicianRoster,
   makeTimeCardId,
-  normalizeTechKey
+  normalizeTechKey,
+  applyTimeCardActualHoursToWeeks
 } from '../utils/timeCardCalculations';
 import { getWedTueWeekPeriodForDate, ensureDailySalesRange, normalizeDailySalesRecord } from '../utils/dailySalesCalculations';
 import { DailySalesRecord } from '../types/dailySales';
+import { ProfitabilityWeek } from '../types/employeeProfitability';
 import {
   syncTechTimeCardsToCloud,
   subscribeToTechTimeCards,
   syncDailySalesToCloud,
-  subscribeToProfitabilityWeeks
+  subscribeToProfitabilityWeeks,
+  syncProfitabilityWeeksToCloud
 } from '../lib/firestoreSync';
 
 const STORAGE_KEY_DAILY_SALES = 'dealership_daily_sales_records_v1';
+const STORAGE_KEY_PROFITABILITY_WEEKS = 'dealership_employee_profitability_weeks_v5_techs_only';
 const STORAGE_KEY_SCRATCHPAD = 'dealership_time_card_scratchpad_v1';
 const SCRATCHPAD_DAY_NAMES = ['Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Monday', 'Tuesday'];
+// Display order on Tech Time Card only (stored days array remains chronological Wed–Tue):
+// 0=Wednesday, 1=Thursday, 2=Friday, 5=Monday, 6=Tuesday, 3=Saturday, 4=Sunday
+const TECH_CARD_DISPLAY_DAY_INDICES = [0, 1, 2, 5, 6, 3, 4] as const;
 const PUNCH_FIELDS: (keyof Pick<TimeCardDayPunch, 'in1' | 'out1' | 'in2' | 'out2'>)[] = ['in1', 'out1', 'in2', 'out2'];
 
 type ScratchpadDayRow = {
@@ -158,6 +165,70 @@ function pushDatesToDailySalesActualHours(
   return { updatedCount, totalHoursSynced: Number(totalHoursSynced.toFixed(2)) };
 }
 
+function loadProfitabilityWeeksFromLocal(): ProfitabilityWeek[] {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_PROFITABILITY_WEEKS);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as ProfitabilityWeek[];
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function pushWeekHoursToProfitabilityLedger(
+  targetWeekStartDates: string[],
+  cards: TechTimeCardEntry[],
+  options?: {
+    cachedCloudWeeks?: ProfitabilityWeek[] | null;
+    onlyTechKey?: string;
+    includeZeroWhenCardPresent?: boolean;
+    onWeeksUpdated?: (updated: ProfitabilityWeek[]) => void;
+  }
+): { updatedRowsCount: number } {
+  const uniqueWeeks = Array.from(new Set(targetWeekStartDates.filter(Boolean)));
+  if (uniqueWeeks.length === 0) return { updatedRowsCount: 0 };
+
+  const sourceWeeks =
+    options?.cachedCloudWeeks && options.cachedCloudWeeks.length > 0
+      ? options.cachedCloudWeeks
+      : loadProfitabilityWeeksFromLocal();
+
+  if (!sourceWeeks || sourceWeeks.length === 0) return { updatedRowsCount: 0 };
+
+  let currentWeeks = sourceWeeks;
+  let totalUpdatedRows = 0;
+
+  uniqueWeeks.forEach(weekStart => {
+    const res = applyTimeCardActualHoursToWeeks(currentWeeks, cards, {
+      forceWeekStart: weekStart,
+      onlyTechKey: options?.onlyTechKey,
+      includeZeroWhenCardPresent: options?.includeZeroWhenCardPresent,
+      skipLockedWeeks: true
+    });
+    if (res.updatedRowsCount > 0) {
+      currentWeeks = res.weeks;
+      totalUpdatedRows += res.updatedRowsCount;
+    }
+  });
+
+  if (totalUpdatedRows > 0) {
+    try {
+      localStorage.setItem(STORAGE_KEY_PROFITABILITY_WEEKS, JSON.stringify(currentWeeks));
+    } catch {
+      // ignore
+    }
+    options?.onWeeksUpdated?.(currentWeeks);
+    void syncProfitabilityWeeksToCloud(currentWeeks);
+  }
+
+  return { updatedRowsCount: totalUpdatedRows };
+}
+
 export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackToDashboard }) => {
   const {
     currentUser,
@@ -256,17 +327,21 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     [selectedWeekStart]
   );
 
-  // Live Profitability Ledger roster (keeps authoritative full names across devices)
+  // Live Profitability Ledger roster & weeks (keeps authoritative full names & actualHours synced)
   const [ledgerTechNames, setLedgerTechNames] = useState<string[] | undefined>(undefined);
+  const latestProfitabilityWeeksRef = useRef<ProfitabilityWeek[] | null>(loadProfitabilityWeeksFromLocal());
 
   useEffect(() => {
     const unsubscribe = subscribeToProfitabilityWeeks((cloudWeeks) => {
-      if (cloudWeeks && Array.isArray(cloudWeeks) && cloudWeeks[0]?.rows) {
-        const names = cloudWeeks[0].rows
-          .map(r => (r?.name || '').trim())
-          .filter(Boolean);
-        if (names.length > 0) {
-          setLedgerTechNames(names);
+      if (cloudWeeks && Array.isArray(cloudWeeks) && cloudWeeks.length > 0) {
+        latestProfitabilityWeeksRef.current = cloudWeeks;
+        if (cloudWeeks[0]?.rows) {
+          const names = cloudWeeks[0].rows
+            .map(r => (r?.name || '').trim())
+            .filter(Boolean);
+          if (names.length > 0) {
+            setLedgerTechNames(names);
+          }
         }
       }
     });
@@ -305,6 +380,10 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   const lastLocalEditAtRef = useRef<number>(0);
   const latestCardsRef = useRef<TechTimeCardEntry[]>(cards);
   const latestLockedWeeksRef = useRef<string[]>(lockedWeeks);
+  const pendingLedgerSyncTargetsRef = useRef<{ weekStarts: Set<string>; techKeys: Set<string> }>({
+    weekStarts: new Set(),
+    techKeys: new Set()
+  });
 
   useEffect(() => {
     latestCardsRef.current = cards;
@@ -319,6 +398,24 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       clearTimeout(pendingCloudTimerRef.current);
       pendingCloudTimerRef.current = null;
     }
+    const pendingTargets = pendingLedgerSyncTargetsRef.current;
+    if (pendingTargets.weekStarts.size > 0) {
+      const targetWeekStarts = Array.from(pendingTargets.weekStarts);
+      const targetTechKeys = Array.from(pendingTargets.techKeys);
+      pendingTargets.weekStarts.clear();
+      pendingTargets.techKeys.clear();
+      targetTechKeys.forEach(techKey => {
+        pushWeekHoursToProfitabilityLedger(targetWeekStarts, latestCardsRef.current, {
+          cachedCloudWeeks: latestProfitabilityWeeksRef.current,
+          onlyTechKey: techKey,
+          includeZeroWhenCardPresent: true,
+          onWeeksUpdated: updated => {
+            latestProfitabilityWeeksRef.current = updated;
+          }
+        });
+      });
+    }
+
     if (!hasPendingCloudWriteRef.current) return;
     hasPendingCloudWriteRef.current = false;
 
@@ -380,6 +477,14 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       hasPendingCloudWriteRef.current = true;
       lastLocalEditAtRef.current = Date.now();
 
+      if (autoSyncActualHours && options?.syncDates && options.syncDates.length > 0) {
+        pushDatesToDailySalesActualHours(options.syncDates, updatedCards);
+        options.syncDates.forEach(d => {
+          pendingLedgerSyncTargetsRef.current.weekStarts.add(getWedTueWeekPeriodForDate(d).startDate);
+        });
+        pendingLedgerSyncTargetsRef.current.techKeys.add(normalizeTechKey(selectedTechName));
+      }
+
       if (pendingCloudTimerRef.current) {
         clearTimeout(pendingCloudTimerRef.current);
         pendingCloudTimerRef.current = null;
@@ -392,12 +497,8 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
           flushCloudSync();
         }, 500);
       }
-
-      if (autoSyncActualHours && options?.syncDates && options.syncDates.length > 0) {
-        pushDatesToDailySalesActualHours(options.syncDates, updatedCards);
-      }
     },
-    [autoSyncActualHours, flushCloudSync]
+    [autoSyncActualHours, flushCloudSync, selectedTechName]
   );
 
   // Active time card for selected tech + selected week
@@ -786,14 +887,21 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     const weekDates = days.map(d => d.date);
     const datesWithHours = weekDates.filter(dt => (dailyAggregates[dt]?.totalHours || 0) > 0);
     const { updatedCount, totalHoursSynced } = pushDatesToDailySalesActualHours(weekDates, cards);
-    if (datesWithHours.length === 0 && updatedCount === 0) {
+    const ledgerRes = pushWeekHoursToProfitabilityLedger([selectedPeriod.startDate], cards, {
+      cachedCloudWeeks: latestProfitabilityWeeksRef.current,
+      includeZeroWhenCardPresent: true,
+      onWeeksUpdated: updated => {
+        latestProfitabilityWeeksRef.current = updated;
+      }
+    });
+    if (datesWithHours.length === 0 && updatedCount === 0 && ledgerRes.updatedRowsCount === 0) {
       triggerToast('No logged time card hours in this week to sync yet.');
       return;
     }
     triggerToast(
-      updatedCount > 0
-        ? `Synced ${updatedCount} day(s) (${totalHoursSynced.toFixed(2)} hrs) to Daily & RO Tracker Actual Hours.`
-        : `Daily & RO Tracker Actual Hours already match (${totalHoursSynced.toFixed(2)} hrs).`
+      updatedCount > 0 || ledgerRes.updatedRowsCount > 0
+        ? `Synced ${updatedCount} day(s) (${totalHoursSynced.toFixed(2)} hrs) to Daily Tracker & ${ledgerRes.updatedRowsCount} tech row(s) to Profit Ledger.`
+        : `Daily Tracker & Profit Ledger Actual Hours already match (${totalHoursSynced.toFixed(2)} hrs).`
     );
   };
 
@@ -810,7 +918,14 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       if (weekDates.length > 0) {
         pushDatesToDailySalesActualHours(weekDates, cards);
       }
-      triggerToast('Auto-sync ON: Punches automatically update RO Tracker Actual Hours.');
+      pushWeekHoursToProfitabilityLedger([selectedPeriod.startDate], cards, {
+        cachedCloudWeeks: latestProfitabilityWeeksRef.current,
+        includeZeroWhenCardPresent: false,
+        onWeeksUpdated: updated => {
+          latestProfitabilityWeeksRef.current = updated;
+        }
+      });
+      triggerToast('Auto-sync ON: Punches automatically update RO Tracker & Profit Ledger Actual Hours.');
     } else {
       triggerToast('Auto-sync OFF: Use "Sync Week to Actual Hrs" when ready.');
     }
@@ -839,6 +954,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
   const handleKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     dayIdx: number,
+    displayIdx: number,
     field: 'in1' | 'out1' | 'in2' | 'out2'
   ) => {
     if (isEffectiveLocked) return;
@@ -860,7 +976,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
       }
 
       const fieldIdx = PUNCH_FIELDS.indexOf(field);
-      const currentFlat = dayIdx * 4 + fieldIdx;
+      const currentFlat = displayIdx * 4 + fieldIdx;
       const totalInputs = 7 * 4;
 
       const targetFlat = e.shiftKey
@@ -875,8 +991,8 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       const fieldIdx = PUNCH_FIELDS.indexOf(field);
-      const nextDayIdx = (dayIdx + 1) % 7;
-      const targetFlat = nextDayIdx * 4 + fieldIdx;
+      const nextDisplayIdx = (displayIdx + 1) % 7;
+      const targetFlat = nextDisplayIdx * 4 + fieldIdx;
       const nextInput = document.getElementById(`punch-input-${targetFlat}`) as HTMLInputElement | null;
       if (nextInput) {
         nextInput.focus();
@@ -885,8 +1001,8 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       const fieldIdx = PUNCH_FIELDS.indexOf(field);
-      const prevDayIdx = (dayIdx - 1 + 7) % 7;
-      const targetFlat = prevDayIdx * 4 + fieldIdx;
+      const prevDisplayIdx = (displayIdx - 1 + 7) % 7;
+      const targetFlat = prevDisplayIdx * 4 + fieldIdx;
       const nextInput = document.getElementById(`punch-input-${targetFlat}`) as HTMLInputElement | null;
       if (nextInput) {
         nextInput.focus();
@@ -1631,7 +1747,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                 <th className="px-3 py-3 text-center w-16">Clear</th>
               </tr>
               <tr className="bg-slate-100 border-b border-slate-300 text-[10px] font-bold text-slate-600 uppercase">
-                <th className="px-4 py-2">Wed – Tue</th>
+                <th className="px-4 py-2">Wed–Fri • Mon–Tue • Sat–Sun</th>
                 <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/60">IN</th>
                 <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/60 border-r border-slate-300">OUT</th>
                 <th className="px-3 py-2 text-center text-slate-800 bg-slate-200/30">IN</th>
@@ -1643,7 +1759,9 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
             </thead>
 
             <tbody className="divide-y divide-slate-200 text-xs">
-              {days.map((day, idx) => {
+              {TECH_CARD_DISPLAY_DAY_INDICES.map((idx, displayIdx) => {
+                const day = days[idx];
+                if (!day) return null;
                 const calc = dailyCalculations[idx];
                 const hasHours = calc.totalMin > 0;
                 const isWeekend = day.dayName === 'Saturday' || day.dayName === 'Sunday';
@@ -1684,7 +1802,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                     {/* Shift 1 IN */}
                     <td className="px-2 py-2 text-center bg-slate-50/40">
                       <input
-                        id={`punch-input-${idx * 4 + 0}`}
+                        id={`punch-input-${displayIdx * 4 + 0}`}
                         type="text"
                         inputMode="numeric"
                         readOnly={isEffectiveLocked}
@@ -1694,7 +1812,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         }}
                         onChange={e => handlePunchChange(idx, 'in1', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'in1', e.target.value)}
-                        onKeyDown={e => handleKeyDown(e, idx, 'in1')}
+                        onKeyDown={e => handleKeyDown(e, idx, displayIdx, 'in1')}
                         onFocus={e => {
                           if (isEffectiveLocked) {
                             e.target.blur();
@@ -1721,7 +1839,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                     {/* Shift 1 OUT */}
                     <td className="px-2 py-2 text-center bg-slate-50/40 border-r border-slate-200">
                       <input
-                        id={`punch-input-${idx * 4 + 1}`}
+                        id={`punch-input-${displayIdx * 4 + 1}`}
                         type="text"
                         inputMode="numeric"
                         readOnly={isEffectiveLocked}
@@ -1731,7 +1849,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         }}
                         onChange={e => handlePunchChange(idx, 'out1', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'out1', e.target.value)}
-                        onKeyDown={e => handleKeyDown(e, idx, 'out1')}
+                        onKeyDown={e => handleKeyDown(e, idx, displayIdx, 'out1')}
                         onFocus={e => {
                           if (isEffectiveLocked) {
                             e.target.blur();
@@ -1758,7 +1876,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                     {/* Shift 2 IN */}
                     <td className="px-2 py-2 text-center bg-slate-50/20">
                       <input
-                        id={`punch-input-${idx * 4 + 2}`}
+                        id={`punch-input-${displayIdx * 4 + 2}`}
                         type="text"
                         inputMode="numeric"
                         readOnly={isEffectiveLocked}
@@ -1768,7 +1886,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         }}
                         onChange={e => handlePunchChange(idx, 'in2', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'in2', e.target.value)}
-                        onKeyDown={e => handleKeyDown(e, idx, 'in2')}
+                        onKeyDown={e => handleKeyDown(e, idx, displayIdx, 'in2')}
                         onFocus={e => {
                           if (isEffectiveLocked) {
                             e.target.blur();
@@ -1795,7 +1913,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                     {/* Shift 2 OUT */}
                     <td className="px-2 py-2 text-center bg-slate-50/20 border-r border-slate-200">
                       <input
-                        id={`punch-input-${idx * 4 + 3}`}
+                        id={`punch-input-${displayIdx * 4 + 3}`}
                         type="text"
                         inputMode="numeric"
                         readOnly={isEffectiveLocked}
@@ -1805,7 +1923,7 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
                         }}
                         onChange={e => handlePunchChange(idx, 'out2', e.target.value)}
                         onBlur={e => handlePunchBlur(idx, 'out2', e.target.value)}
-                        onKeyDown={e => handleKeyDown(e, idx, 'out2')}
+                        onKeyDown={e => handleKeyDown(e, idx, displayIdx, 'out2')}
                         onFocus={e => {
                           if (isEffectiveLocked) {
                             e.target.blur();
@@ -1947,7 +2065,9 @@ export const TimeCardCalculator: React.FC<TimeCardCalculatorProps> = ({ onBackTo
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-          {days.map(d => {
+          {TECH_CARD_DISPLAY_DAY_INDICES.map(dayIdx => {
+            const d = days[dayIdx];
+            if (!d) return null;
             const agg = dailyAggregates[d.date];
             const hrs = agg ? agg.totalHours : 0;
             return (

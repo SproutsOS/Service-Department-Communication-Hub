@@ -1512,7 +1512,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
                           {/* Actual Hours */}
                           <td
-                            className="px-1.5 py-2 text-center w-20"
+                            className="px-1.5 py-2 text-center whitespace-nowrap"
                             title={
                               timeCardAggregates[record.date]?.techBreakdown?.length
                                 ? `Saved Time Cards (${timeCardAggregates[record.date].totalHours.toFixed(2)}h):\n` +
@@ -1522,7 +1522,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                                 : undefined
                             }
                           >
-                            <div className="flex flex-col items-center gap-0.5">
+                            <div className="inline-flex items-center justify-center gap-1.5">
                               <NumericCellInput
                                 step="any"
                                 value={computed.actualHours}

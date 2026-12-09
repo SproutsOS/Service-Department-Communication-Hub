@@ -1,4 +1,5 @@
 import { TechTimeCardEntry, TimeCardDayPunch, DailyTimeCardAggregate } from '../types/timeCards';
+import { ProfitabilityWeek } from '../types/employeeProfitability';
 import { getWedTueWeekPeriodForDate } from './dailySalesCalculations';
 import { INITIAL_MANUAL_TECHNICIANS } from './employeeProfitabilityCalculations';
 import { User } from '../types';
@@ -425,3 +426,151 @@ export function buildTimeCardTechnicianRoster(
 
   return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
 }
+
+export interface TechWeeklyHoursInfo {
+  hours: number;
+  techName: string;
+  hasAnyPunch: boolean;
+}
+
+/**
+ * Calculates total worked hours (decimal, rounded to 2 decimals) for a single technician's Time Card.
+ */
+export function computeCardWeeklyHours(card: TechTimeCardEntry): number {
+  if (!card || !Array.isArray(card.days)) return 0;
+  const totalMinutes = card.days.reduce((sum, d) => sum + calculateDayPunchMinutes(d), 0);
+  return Number((totalMinutes / 60).toFixed(2));
+}
+
+/**
+ * Builds a lookup map of weekly worked hours keyed by:
+ *   weekStartDate (Wed YYYY-MM-DD) -> normalizedTechKey -> TechWeeklyHoursInfo
+ */
+export function computeTechWeeklyHoursByWeek(
+  cards: TechTimeCardEntry[]
+): Map<string, Map<string, TechWeeklyHoursInfo>> {
+  const byWeek = new Map<string, Map<string, TechWeeklyHoursInfo>>();
+
+  (cards || []).forEach(card => {
+    if (!card || !card.techName || !card.weekStartDate) return;
+    const weekStart = getWedTueWeekPeriodForDate(card.weekStartDate).startDate;
+    const techKey = normalizeTechKey(card.techName);
+    if (!techKey) return;
+
+    const hours = computeCardWeeklyHours(card);
+    const hasAnyPunch = Array.isArray(card.days)
+      ? card.days.some(d => Boolean((d.in1 || d.out1 || d.in2 || d.out2 || '').trim()))
+      : false;
+
+    let weekMap = byWeek.get(weekStart);
+    if (!weekMap) {
+      weekMap = new Map<string, TechWeeklyHoursInfo>();
+      byWeek.set(weekStart, weekMap);
+    }
+
+    const existing = weekMap.get(techKey);
+    if (existing) {
+      weekMap.set(techKey, {
+        hours: Number((existing.hours + hours).toFixed(2)),
+        techName: existing.techName,
+        hasAnyPunch: existing.hasAnyPunch || hasAnyPunch,
+      });
+    } else {
+      weekMap.set(techKey, {
+        hours,
+        techName: card.techName.trim(),
+        hasAnyPunch,
+      });
+    }
+  });
+
+  return byWeek;
+}
+
+/**
+ * Applies saved Tech Time Card weekly hours to matching technician rows in ProfitabilityWeek[].
+ * Matches by Wed–Tue weekStartDate and normalized technician name.
+ */
+export function applyTimeCardActualHoursToWeeks(
+  weeks: ProfitabilityWeek[],
+  cards: TechTimeCardEntry[],
+  options?: {
+    onlyWeekId?: string;
+    forceWeekStart?: string;
+    onlyTechKey?: string;
+    includeZeroWhenCardPresent?: boolean;
+    skipLockedWeeks?: boolean;
+  }
+): {
+  weeks: ProfitabilityWeek[];
+  updatedRowsCount: number;
+  matchedRowsCount: number;
+  updatedWeekIds: string[];
+} {
+  if (!Array.isArray(weeks) || weeks.length === 0) {
+    return { weeks: weeks || [], updatedRowsCount: 0, matchedRowsCount: 0, updatedWeekIds: [] };
+  }
+
+  const hoursByWeek = computeTechWeeklyHoursByWeek(cards);
+  const skipLocked = options?.skipLockedWeeks !== false;
+  let updatedRowsCount = 0;
+  let matchedRowsCount = 0;
+  const updatedWeekIds: string[] = [];
+
+  const nextWeeks = weeks.map(w => {
+    if (!w) return w;
+    if (options?.onlyWeekId && w.id !== options.onlyWeekId) return w;
+    if (skipLocked && w.isLocked) return w;
+
+    const weekStart =
+      (w.weekStartDate && w.weekStartDate.trim()) ||
+      getWedTueWeekPeriodForDate(w.weekEndingDate).startDate;
+
+    if (options?.forceWeekStart && weekStart !== options.forceWeekStart) return w;
+
+    const weekMap = hoursByWeek.get(weekStart);
+    if (!weekMap || weekMap.size === 0) return w;
+
+    let weekChanged = false;
+    const nextRows = (w.rows || []).map(row => {
+      const rowKey = normalizeTechKey(row.name);
+      if (!rowKey) return row;
+      if (options?.onlyTechKey && rowKey !== options.onlyTechKey) return row;
+
+      const tcInfo = weekMap.get(rowKey);
+      if (!tcInfo) return row;
+
+      matchedRowsCount += 1;
+      const shouldApply = tcInfo.hours > 0 || options?.includeZeroWhenCardPresent === true;
+      if (!shouldApply) return row;
+
+      const currentActual = Number(row.actualHours) || 0;
+      if (Math.abs(currentActual - tcInfo.hours) > 0.005) {
+        weekChanged = true;
+        updatedRowsCount += 1;
+        return {
+          ...row,
+          actualHours: tcInfo.hours,
+        };
+      }
+      return row;
+    });
+
+    if (!weekChanged) return w;
+
+    updatedWeekIds.push(w.id);
+    return {
+      ...w,
+      updatedAt: new Date().toISOString(),
+      rows: nextRows,
+    };
+  });
+
+  return {
+    weeks: nextWeeks,
+    updatedRowsCount,
+    matchedRowsCount,
+    updatedWeekIds,
+  };
+}
+
