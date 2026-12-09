@@ -48,7 +48,7 @@ import {
   InternalExtensionEntry
 } from '../types';
 import { ManagerSpreadsheetRow, ManagerLogStatus } from '../types/managerSpreadsheet';
-import { doRoNumbersMatch, mapMasterLogStatusToROStatus } from '../utils/statusSyncMapping';
+import { buildMasterLogRowFromRO, doRoNumbersMatch, mapMasterLogStatusToROStatus } from '../utils/statusSyncMapping';
 import { DEFAULT_INSPECTION_CHECKLIST } from '../data/defaultInspectionChecklist';
 import { getInitialStaffLeaveEntries } from '../data/defaultStaffLeave';
 import { getInitialServiceAppointments } from '../data/defaultAppointments';
@@ -3217,6 +3217,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Auto-populate Service Manager Master RO & Parts Log whenever a Repair Order is created
+  const autoPopulateMasterLogForRO = useCallback((ro: RepairOrder) => {
+    try {
+      const masterLogRow = buildMasterLogRowFromRO(ro);
+      const storageKey = 'dealership_service_manager_ro_parts_spreadsheet_v2';
+
+      try {
+        const existingRaw = localStorage.getItem(storageKey);
+        const existingLocal: ManagerSpreadsheetRow[] = existingRaw ? JSON.parse(existingRaw) : [];
+        if (
+          Array.isArray(existingLocal) &&
+          !existingLocal.some(r => doRoNumbersMatch(r?.roNumber, ro.id))
+        ) {
+          localStorage.setItem(storageKey, JSON.stringify([masterLogRow, ...existingLocal]));
+        }
+      } catch {
+        // ignore localStorage write errors
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('dealership-master-log-row-added', { detail: masterLogRow })
+        );
+      }
+
+      void addManagerSpreadsheetRowInCloud(masterLogRow);
+    } catch {
+      // ignore master log sync errors
+    }
+  }, []);
+
   // Create new repair order
   const createRepairOrder = (data: {
     roNumber?: string;
@@ -3327,55 +3358,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncRepairOrder(newRO, { skipMasterLogStatusSync: true });
 
     // Auto-populate Service Manager Master RO & Parts Log
-    try {
-      const roDateStr = now.split('T')[0];
-      const masterLogRow: ManagerSpreadsheetRow = {
-        id: `mgr_log_${newRO.id}_${Date.now()}`,
-        roNumber: String(newRO.id),
-        roDate: roDateStr,
-        customerName: newRO.customerName || 'Customer',
-        vin:
-          (newRO.vehicle?.vin || '').trim() ||
-          `${newRO.vehicle?.year || ''} ${newRO.vehicle?.make || ''} ${newRO.vehicle?.model || ''}`.trim(),
-        assignedTechId: newRO.techId || '',
-        assignedTechName: newRO.techName || 'Unassigned',
-        status: newRO.techId ? 'In Diag' : 'Dispatched',
-        partNumber: '',
-        partDescription: '',
-        orderDate: roDateStr,
-        originalEta: '',
-        currentEta: '',
-        etaHistory: [],
-        isPartsIn: false,
-        isAdvisorNotified: false,
-        parts: [],
-        notes:
-          cleanConcernsList.length > 1
-            ? cleanConcernsList.map((c, idx) => `${idx + 1}. ${c}`).join(' | ')
-            : primaryConcernText,
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      try {
-        const storageKey = 'dealership_service_manager_ro_parts_spreadsheet_v2';
-        const existingRaw = localStorage.getItem(storageKey);
-        const existingLocal: ManagerSpreadsheetRow[] = existingRaw ? JSON.parse(existingRaw) : [];
-        const roKey = String(newRO.id).trim().toLowerCase();
-        if (
-          Array.isArray(existingLocal) &&
-          !existingLocal.some(r => String(r?.roNumber || '').trim().toLowerCase() === roKey)
-        ) {
-          localStorage.setItem(storageKey, JSON.stringify([masterLogRow, ...existingLocal]));
-        }
-      } catch {
-        // ignore localStorage write errors
-      }
-
-      addManagerSpreadsheetRowInCloud(masterLogRow);
-    } catch {
-      // ignore master log sync errors
-    }
+    autoPopulateMasterLogForRO(newRO);
 
     // Automatically persist customer in cloud database for future visits
     try {
@@ -3640,7 +3623,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 1. Add RO to State & Cloud
     setRepairOrders(prev => [newRO, ...prev]);
-    syncRepairOrder(newRO);
+    syncRepairOrder(newRO, { skipMasterLogStatusSync: true });
+    autoPopulateMasterLogForRO(newRO);
 
     // 2. Mark Quote as ROLLED_TO_RO
     const updatedQuote: StandaloneQuote = {

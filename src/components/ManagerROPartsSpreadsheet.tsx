@@ -47,6 +47,7 @@ import {
   subscribeToShopSettings,
   updateManagerSpreadsheetRowInCloud
 } from '../lib/firestoreSync';
+import { doRoNumbersMatch, mapROStatusToMasterLogStatus } from '../utils/statusSyncMapping';
 
 const STORAGE_KEY_MANAGER_SPREADSHEET = 'dealership_service_manager_ro_parts_spreadsheet_v2';
 
@@ -270,6 +271,7 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
         setRows(prevRows => {
           const prevMap = new Map(prevRows.map(r => [r.id, r]));
           const seenIds = new Set<string>();
+          const seenRoNumbers: string[] = [];
 
           const mergedRows: ManagerSpreadsheetRow[] = [];
 
@@ -283,6 +285,9 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
             }
 
             seenIds.add(cloudRow.id);
+            if (cloudRow.roNumber) {
+              seenRoNumbers.push(cloudRow.roNumber);
+            }
             if (recentlyAddedRowsRef.current.has(cloudRow.id)) {
               recentlyAddedRowsRef.current.delete(cloudRow.id);
             }
@@ -331,17 +336,42 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
             mergedRows.push(mergedRow);
           });
 
-          // Preserve locally added rows for up to 5 seconds until Firestore echoes them back
+          // Preserve locally added rows (including newly created ROs) until Firestore echoes them back
           const prepended: ManagerSpreadsheetRow[] = [];
+          const prependedIds = new Set<string>();
           recentlyAddedRowsRef.current.forEach((entry, addedId) => {
-            if (seenIds.has(addedId) || now - entry.addedAt >= 5000) {
+            const matchesCloudRo = entry.row.roNumber
+              ? seenRoNumbers.some(roNum => doRoNumbersMatch(roNum, entry.row.roNumber))
+              : false;
+            if (seenIds.has(addedId) || matchesCloudRo || now - entry.addedAt >= 15000) {
               recentlyAddedRowsRef.current.delete(addedId);
-            } else {
+            } else if (!recentlyDeletedRowIdsRef.current.has(addedId)) {
               prepended.push(prevMap.get(addedId) || entry.row);
+              prependedIds.add(addedId);
+            }
+          });
+
+          // Also preserve any auto-created RO row created in the last 30s not yet in Firestore snapshot
+          prevRows.forEach(localRow => {
+            if (seenIds.has(localRow.id) || prependedIds.has(localRow.id)) return;
+            if (recentlyDeletedRowIdsRef.current.has(localRow.id)) return;
+            const isAutoCreatedRoRow =
+              String(localRow.id || '').startsWith('mgr_log_') &&
+              !String(localRow.id || '').startsWith('mgr_log_manual_') &&
+              !String(localRow.id || '').startsWith('mgr_log_reynolds_');
+            if (!isAutoCreatedRoRow) return;
+            const createdMs = new Date(localRow.createdAt || 0).getTime();
+            const matchesCloudRo = localRow.roNumber
+              ? seenRoNumbers.some(roNum => doRoNumbersMatch(roNum, localRow.roNumber))
+              : false;
+            if (!matchesCloudRo && !isNaN(createdMs) && now - createdMs < 30000) {
+              prepended.push(localRow);
+              prependedIds.add(localRow.id);
             }
           });
 
           const finalRows = prepended.length > 0 ? [...prepended, ...mergedRows] : mergedRows;
+          latestRowsRef.current = finalRows;
           try {
             localStorage.setItem(STORAGE_KEY_MANAGER_SPREADSHEET, JSON.stringify(finalRows));
           } catch {
@@ -352,6 +382,39 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
       }
     });
     return () => unsubscribe();
+  }, []);
+
+  // Immediately reflect newly created Repair Orders while Master Log is open
+  useEffect(() => {
+    const handleNewROAddedToMasterLog = (event: Event) => {
+      const customEvt = event as CustomEvent<ManagerSpreadsheetRow>;
+      const newRow = customEvt.detail;
+      if (!newRow || !newRow.id) return;
+
+      recentlyAddedRowsRef.current.set(newRow.id, { row: newRow, addedAt: Date.now() });
+      setRows(prev => {
+        if (
+          prev.some(
+            r => r.id === newRow.id || (newRow.roNumber && doRoNumbersMatch(r.roNumber, newRow.roNumber))
+          )
+        ) {
+          return prev;
+        }
+        const next = [newRow, ...prev];
+        latestRowsRef.current = next;
+        try {
+          localStorage.setItem(STORAGE_KEY_MANAGER_SPREADSHEET, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    };
+
+    window.addEventListener('dealership-master-log-row-added', handleNewROAddedToMasterLog);
+    return () => {
+      window.removeEventListener('dealership-master-log-row-added', handleNewROAddedToMasterLog);
+    };
   }, []);
 
   // Helper to construct normalized sub-parts list from an RO
@@ -418,30 +481,16 @@ export const ManagerROPartsSpreadsheet: React.FC<ManagerROPartsSpreadsheetProps>
   // Auto-sync rows from active Repair Orders
   const handleSyncFromActiveROs = useCallback(() => {
     const activeROs = repairOrders.filter(r => r.status !== 'CLOSED' && r.status !== 'COMPLETED' && !r.isArchived);
-    const existingRoMap = new Map(rows.map(r => [r.roNumber.trim().toLowerCase(), r]));
 
     const newOrUpdatedRows: ManagerSpreadsheetRow[] = [...rows];
 
     activeROs.forEach(ro => {
-      const roKey = String(ro.id).trim().toLowerCase();
-      const existing = existingRoMap.get(roKey);
+      const existing = newOrUpdatedRows.find(r => doRoNumbersMatch(r.roNumber, ro.id));
 
-      let mappedStatus: ManagerLogStatus = 'Dispatched';
-      if (ro.status === 'WAITING_DIAGNOSTICS' || ro.status === 'IN_DIAG') {
-        mappedStatus = ro.techId ? 'In Diag' : 'Dispatched';
-      } else if (ro.status === 'ESTIMATE_DONE' || ro.status === 'WAITING_FOR_APPROVAL') {
-        mappedStatus = 'Pending Customer Approval';
-      } else if (ro.status === 'PARTS_ORDERED' || (ro.status as string) === 'WAITING_FOR_PARTS') {
-        mappedStatus = 'Waiting on Parts';
-      } else if (ro.status === 'PARTS_IN_TO_TECH') {
-        mappedStatus = 'Parts In – Awaiting Tech';
-      } else if (ro.status === 'REPAIR_IN_PROGRESS' || ro.status === 'APPROVED') {
-        mappedStatus = 'In Repair';
-      } else if (ro.status === 'REPAIR_COMPLETE' || ro.status === 'READY_FOR_PICKUP') {
-        mappedStatus = 'Finished';
-      } else if (ro.status === 'COMPLETED' || ro.status === 'CLOSED') {
-        mappedStatus = 'Waiting on Payment';
-      }
+      const mappedStatus: ManagerLogStatus =
+        (ro.status === 'WAITING_DIAGNOSTICS' || ro.status === 'IN_DIAG') && ro.techId
+          ? 'In Diag'
+          : mapROStatusToMasterLogStatus(ro.status, existing?.status);
 
       const extractedParts = extractSubPartsFromRO(ro);
       const firstPart = extractedParts[0];

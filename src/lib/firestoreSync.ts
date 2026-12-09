@@ -723,20 +723,36 @@ export async function addManagerSpreadsheetRowInCloud(
   try {
     const docRef = doc(db, SETTINGS_COL, SHOP_SETTINGS_DOC);
     const now = new Date().toISOString();
-    const targetRoNorm = String(newRow?.roNumber || '').trim().toLowerCase();
+    const targetRo = String(newRow?.roNumber || '').trim();
 
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(docRef);
       const data = snap.exists() ? (snap.data() as ShopSettings) : null;
-      const existingRows = Array.isArray(data?.managerROPartsSpreadsheet)
+      let existingRows: any[] = Array.isArray(data?.managerROPartsSpreadsheet)
         ? data.managerROPartsSpreadsheet
         : [];
 
+      // If Firestore hasn't initialized managerROPartsSpreadsheet yet, seed from localStorage
+      // (excluding the newly added row if already prepended locally) so we never lose local rows.
+      if (!snap.exists() || !Array.isArray(data?.managerROPartsSpreadsheet)) {
+        try {
+          const localRaw = localStorage.getItem(STORAGE_KEY_MANAGER_SPREADSHEET);
+          if (localRaw) {
+            const parsed = JSON.parse(localRaw);
+            if (Array.isArray(parsed)) {
+              existingRows = parsed.filter(
+                (r: any) => r?.id !== newRow?.id && !doRoNumbersMatch(r?.roNumber, targetRo)
+              );
+            }
+          }
+        } catch {
+          // ignore localStorage read errors
+        }
+      }
+
       if (
-        targetRoNorm &&
-        existingRows.some(
-          (r: any) => String(r?.roNumber || '').trim().toLowerCase() === targetRoNorm
-        )
+        targetRo &&
+        existingRows.some((r: any) => doRoNumbersMatch(r?.roNumber, targetRo))
       ) {
         return;
       }

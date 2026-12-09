@@ -1629,6 +1629,18 @@ export const RODetailModal: React.FC = () => {
             <Printer className="w-3.5 h-3.5 text-blue-600" />
             <span>Print Quote</span>
           </button>
+
+          {/* Close Button - Directly to the right of Print Quote */}
+          <button
+            type="button"
+            id="tab-row-close-ro-btn"
+            onClick={() => setSelectedRO(null)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer border shadow-2xs shrink-0 bg-red-50 hover:bg-red-100 active:bg-red-200 text-red-700 border-red-300"
+            title="Close Repair Order"
+          >
+            <X className="w-3.5 h-3.5 text-red-600" />
+            <span>Close</span>
+          </button>
         </div>
 
         {/* Tab Content Area */}
