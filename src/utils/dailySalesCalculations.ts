@@ -4,6 +4,32 @@ import { RepairOrder } from '../types';
 export const DAILY_SALES_START_DATE = '2025-09-01';
 
 /**
+ * Returns true if the given YYYY-MM-DD date string falls on a Saturday (6) or Sunday (0).
+ */
+export function isWeekendIsoDate(dateStr: string): boolean {
+  const parts = dateStr.split('-').map(Number);
+  const year = parts[0] || 2025;
+  const month = (parts[1] || 1) - 1;
+  const day = parts[2] || 1;
+  const dow = new Date(year, month, day).getDay();
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * Returns true if a daily record contains any non-zero operational metrics.
+ */
+export function hasDailySalesActivity(rec?: DailySalesRecord): boolean {
+  if (!rec) return false;
+  return (
+    (Number(rec.roCount) || 0) > 0 ||
+    (Number(rec.actualHours) || 0) > 0 ||
+    (Number(rec.techHours) || 0) > 0 ||
+    (Number(rec.laborSales) || 0) > 0 ||
+    (Number(rec.partsSales) || 0) > 0
+  );
+}
+
+/**
  * Normalizes a daily record so all numeric metrics default cleanly to 0.
  */
 export function normalizeDailySalesRecord(raw: Partial<DailySalesRecord> & { date: string }): DailySalesRecord {
@@ -135,13 +161,14 @@ export function groupRecordsByWedTueWeeks(records: DailySalesRecord[]): WedTueWe
   const summaries: WedTueWeekSalesSummary[] = [];
 
   map.forEach((value, weekId) => {
+    const activeRecords = value.records.filter(r => !isWeekendIsoDate(r.date) || hasDailySalesActivity(r));
     let totalROCount = 0;
     let totalActualHours = 0;
     let totalTechHours = 0;
     let totalLaborSales = 0;
     let totalPartsSales = 0;
 
-    value.records.forEach(r => {
+    activeRecords.forEach(r => {
       const computed = computeDailyTotals(r);
       totalROCount += computed.roCount;
       totalActualHours += computed.actualHours;
@@ -152,8 +179,8 @@ export function groupRecordsByWedTueWeeks(records: DailySalesRecord[]): WedTueWe
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
-    const daysCount = Math.max(0, value.records.length - closedDaysCount);
+    const closedDaysCount = activeRecords.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, activeRecords.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -270,13 +297,14 @@ export function groupRecordsByCalendarWeeks(records: DailySalesRecord[]): WedTue
   const summaries: WedTueWeekSalesSummary[] = [];
 
   map.forEach((value, weekId) => {
+    const activeRecords = value.records.filter(r => !isWeekendIsoDate(r.date) || hasDailySalesActivity(r));
     let totalROCount = 0;
     let totalActualHours = 0;
     let totalTechHours = 0;
     let totalLaborSales = 0;
     let totalPartsSales = 0;
 
-    value.records.forEach(r => {
+    activeRecords.forEach(r => {
       const computed = computeDailyTotals(r);
       totalROCount += computed.roCount;
       totalActualHours += computed.actualHours;
@@ -287,8 +315,8 @@ export function groupRecordsByCalendarWeeks(records: DailySalesRecord[]): WedTue
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
-    const daysCount = Math.max(0, value.records.length - closedDaysCount);
+    const closedDaysCount = activeRecords.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, activeRecords.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -369,13 +397,14 @@ export function groupRecordsByMonth(records: DailySalesRecord[]): MonthlySalesSu
   const summaries: MonthlySalesSummary[] = [];
 
   map.forEach((value, monthKey) => {
+    const activeRecords = value.records.filter(r => !isWeekendIsoDate(r.date) || hasDailySalesActivity(r));
     let totalROCount = 0;
     let totalActualHours = 0;
     let totalTechHours = 0;
     let totalLaborSales = 0;
     let totalPartsSales = 0;
 
-    value.records.forEach(r => {
+    activeRecords.forEach(r => {
       const computed = computeDailyTotals(r);
       totalROCount += computed.roCount;
       totalActualHours += computed.actualHours;
@@ -386,8 +415,8 @@ export function groupRecordsByMonth(records: DailySalesRecord[]): MonthlySalesSu
 
     const totalSales = totalLaborSales + totalPartsSales;
     const avgSalesPerRO = totalROCount > 0 ? totalSales / totalROCount : 0;
-    const closedDaysCount = value.records.filter(r => r.isClosedHoliday).length;
-    const daysCount = Math.max(0, value.records.length - closedDaysCount);
+    const closedDaysCount = activeRecords.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, activeRecords.length - closedDaysCount);
     const avgDailySales = daysCount > 0 ? totalSales / daysCount : 0;
     const avgDailyROCount = daysCount > 0 ? totalROCount / daysCount : 0;
     const avgDailyActualHours = daysCount > 0 ? totalActualHours / daysCount : 0;
@@ -508,7 +537,12 @@ export function ensureDailySalesRange(existingRecords?: DailySalesRecord[]): Dai
   if (Array.isArray(existingRecords)) {
     existingRecords.forEach(rec => {
       if (rec && typeof rec.date === 'string' && rec.date.trim()) {
-        byDate.set(rec.date, normalizeDailySalesRecord(rec));
+        const normalized = normalizeDailySalesRecord(rec);
+        // Drop empty Saturday/Sunday rows so the entry sheet and averages stay Mon-Fri only
+        if (isWeekendIsoDate(normalized.date) && !hasDailySalesActivity(normalized)) {
+          return;
+        }
+        byDate.set(normalized.date, normalized);
       }
     });
   }
@@ -657,17 +691,6 @@ export function formatShortRangeLabel(startDate: string, endDate: string): strin
   return `${sMo} ${s.getDate()}, ${s.getFullYear()} – ${eMo} ${e.getDate()}, ${e.getFullYear()}`;
 }
 
-function hasRecordActivity(rec?: DailySalesRecord): boolean {
-  if (!rec) return false;
-  return (
-    (Number(rec.roCount) || 0) > 0 ||
-    (Number(rec.actualHours) || 0) > 0 ||
-    (Number(rec.techHours) || 0) > 0 ||
-    (Number(rec.laborSales) || 0) > 0 ||
-    (Number(rec.partsSales) || 0) > 0
-  );
-}
-
 function summarizeDateRange(
   recordsByDate: Map<string, DailySalesRecord>,
   startDate: string,
@@ -687,7 +710,7 @@ function summarizeDateRange(
   while (curr <= end) {
     const iso = formatIsoDateLocal(curr);
     const rec = recordsByDate.get(iso);
-    if (rec && hasRecordActivity(rec)) {
+    if (rec && hasDailySalesActivity(rec)) {
       daysWithData += 1;
       const c = computeDailyTotals(rec);
       roCount += c.roCount;
@@ -740,7 +763,7 @@ function getDailyTotalsOrEmpty(recordsByDate: Map<string, DailySalesRecord>, dat
   }
   return {
     totals: computeDailyTotals(rec),
-    hasData: hasRecordActivity(rec),
+    hasData: hasDailySalesActivity(rec),
   };
 }
 

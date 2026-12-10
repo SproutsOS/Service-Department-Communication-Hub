@@ -45,7 +45,13 @@ import {
   normalizeTechKey,
   applyTimeCardActualHoursToWeeks
 } from '../utils/timeCardCalculations';
-import { getWedTueWeekPeriodForDate, ensureDailySalesRange, normalizeDailySalesRecord } from '../utils/dailySalesCalculations';
+import {
+  getWedTueWeekPeriodForDate,
+  ensureDailySalesRange,
+  normalizeDailySalesRecord,
+  isWeekendIsoDate,
+  hasDailySalesActivity
+} from '../utils/dailySalesCalculations';
 import { DailySalesRecord } from '../types/dailySales';
 import { ProfitabilityWeek } from '../types/employeeProfitability';
 import {
@@ -104,7 +110,8 @@ function pushDatesToDailySalesActualHours(
       if (Array.isArray(parsed) && parsed.length > 0) {
         records = parsed
           .filter((r: any) => r && typeof r.date === 'string')
-          .map((r: any) => normalizeDailySalesRecord(r));
+          .map((r: any) => normalizeDailySalesRecord(r))
+          .filter((r: DailySalesRecord) => !isWeekendIsoDate(r.date) || hasDailySalesActivity(r));
       }
     }
   } catch {
@@ -124,16 +131,22 @@ function pushDatesToDailySalesActualHours(
   targetDates.forEach(dateStr => {
     const agg = aggregates[dateStr];
     const nextActual = agg ? agg.totalHours : 0;
+    const isWeekend = isWeekendIsoDate(dateStr);
     const existing = recordMap.get(dateStr);
 
     if (existing) {
       const prevActual = Number(existing.actualHours) || 0;
       if (Math.abs(prevActual - nextActual) > 0.001) {
-        recordMap.set(dateStr, {
+        const nextRec: DailySalesRecord = {
           ...existing,
           actualHours: nextActual,
           updatedAt: now
-        });
+        };
+        if (isWeekend && !hasDailySalesActivity(nextRec)) {
+          recordMap.delete(dateStr);
+        } else {
+          recordMap.set(dateStr, nextRec);
+        }
         updatedCount += 1;
       }
     } else if (nextActual > 0) {

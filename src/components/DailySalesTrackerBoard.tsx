@@ -13,7 +13,8 @@ import {
   Minus,
   Clock,
   ArrowLeftRight,
-  RefreshCw
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import { DailySalesRecord } from '../types/dailySales';
 import { TechTimeCardEntry } from '../types/timeCards';
@@ -26,7 +27,9 @@ import {
   ensureDailySalesRange,
   DAILY_SALES_START_DATE,
   getWedTueWeekPeriodForDate,
-  getSunSatWeekPeriodForDate
+  getSunSatWeekPeriodForDate,
+  isWeekendIsoDate,
+  hasDailySalesActivity
 } from '../utils/dailySalesCalculations';
 import {
   loadTechTimeCardsFromLocal,
@@ -318,6 +321,19 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     return groupRecordsByMonth(records);
   }, [records]);
 
+  // Mon–Fri records for Daily Entry & Day lists, plus active records (excluding blank weekends) for totals/averages
+  const weekdayRecords = useMemo(() => {
+    return records.filter(r => !isWeekendIsoDate(r.date));
+  }, [records]);
+
+  const weekendRecordsWithActivity = useMemo(() => {
+    return records.filter(r => isWeekendIsoDate(r.date) && hasDailySalesActivity(r));
+  }, [records]);
+
+  const activeScheduleRecords = useMemo(() => {
+    return records.filter(r => !isWeekendIsoDate(r.date) || hasDailySalesActivity(r));
+  }, [records]);
+
   // Overall Running Metrics
   const overallTotals = useMemo(() => {
     let totalROs = 0;
@@ -326,7 +342,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     let totalLabor = 0;
     let totalParts = 0;
 
-    records.forEach(r => {
+    activeScheduleRecords.forEach(r => {
       const c = computeDailyTotals(r);
       totalROs += c.roCount;
       totalActualHours += c.actualHours;
@@ -337,8 +353,8 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
 
     const totalSales = totalLabor + totalParts;
     const avgSalesPerRO = totalROs > 0 ? totalSales / totalROs : 0;
-    const closedDaysCount = records.filter(r => r.isClosedHoliday).length;
-    const daysCount = Math.max(0, records.length - closedDaysCount);
+    const closedDaysCount = activeScheduleRecords.filter(r => r.isClosedHoliday).length;
+    const daysCount = Math.max(0, activeScheduleRecords.length - closedDaysCount);
     const avgROsPerDay = daysCount > 0 ? totalROs / daysCount : 0;
     const hoursPerRO = totalROs > 0 ? totalTechHours / totalROs : 0;
     const efficiencyPct = totalActualHours > 0 ? (totalTechHours / totalActualHours) * 100 : 0;
@@ -361,19 +377,19 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       laborPct: totalSales > 0 ? (totalLabor / totalSales) * 100 : 0,
       partsPct: totalSales > 0 ? (totalParts / totalSales) * 100 : 0,
     };
-  }, [records]);
+  }, [activeScheduleRecords]);
 
   // Filtered Summary Metrics for Top KPI Cards (YTD, All Time, or Specific Month)
   const summaryTotals = useMemo(() => {
-    let scopedRecords: DailySalesRecord[] = records;
+    let scopedRecords: DailySalesRecord[] = activeScheduleRecords;
     let periodLabel = 'All Time (Sept 1, 2025+)';
 
     if (summaryPeriodFilter === 'YTD') {
       const ytdStart = `${currentYear}-01-01`;
-      scopedRecords = records.filter(r => r.date >= ytdStart && r.date <= todayIso);
+      scopedRecords = activeScheduleRecords.filter(r => r.date >= ytdStart && r.date <= todayIso);
       periodLabel = `Year to Date (${currentYear})`;
     } else if (summaryPeriodFilter !== 'ALL') {
-      scopedRecords = records.filter(r => r.date.startsWith(summaryPeriodFilter));
+      scopedRecords = activeScheduleRecords.filter(r => r.date.startsWith(summaryPeriodFilter));
       const matchedMonth = monthlyList.find(m => m.monthKey === summaryPeriodFilter);
       periodLabel = matchedMonth ? matchedMonth.monthLabel : summaryPeriodFilter;
     }
@@ -420,11 +436,11 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       laborPct: totalSales > 0 ? (totalLabor / totalSales) * 100 : 0,
       partsPct: totalSales > 0 ? (totalParts / totalSales) * 100 : 0,
     };
-  }, [records, summaryPeriodFilter, currentYear, todayIso, monthlyList]);
+  }, [activeScheduleRecords, summaryPeriodFilter, currentYear, todayIso, monthlyList]);
 
   // Day / Week / Month / Year-to-Date RO Count Summary derived from selectedRODate
   const roPeriodOverview = useMemo(() => {
-    const dayRecord = records.find(r => r.date === selectedRODate);
+    const dayRecord = activeScheduleRecords.find(r => r.date === selectedRODate);
     const dayComputed = dayRecord ? computeDailyTotals(dayRecord) : null;
     const dayROCount = dayComputed ? dayComputed.roCount : 0;
 
@@ -451,7 +467,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     // Year to Date (Jan 1 of focus year through selectedRODate)
     const ytdYear = selectedRODate.slice(0, 4);
     const ytdStartDate = `${ytdYear}-01-01`;
-    const ytdRecords = records.filter(r => r.date >= ytdStartDate && r.date <= selectedRODate);
+    const ytdRecords = activeScheduleRecords.filter(r => r.date >= ytdStartDate && r.date <= selectedRODate);
     let ytdROCount = 0;
     let ytdActualHours = 0;
     let ytdFlagHours = 0;
@@ -471,7 +487,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     const priorYearNum = Number(ytdYear) - 1;
     const priorYtdStart = `${priorYearNum}-01-01`;
     const priorYtdEnd = `${priorYearNum}${selectedRODate.slice(4)}`;
-    const priorYtdRecords = records.filter(r => r.date >= priorYtdStart && r.date <= priorYtdEnd);
+    const priorYtdRecords = activeScheduleRecords.filter(r => r.date >= priorYtdStart && r.date <= priorYtdEnd);
     const priorYtdROCount = priorYtdRecords.reduce((sum, r) => sum + Math.max(0, Number(r.roCount) || 0), 0);
     const ytdDeltaVsPriorYear = priorYtdRecords.length > 0 ? ytdROCount - priorYtdROCount : null;
 
@@ -572,7 +588,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       ytdDeltaVsPriorYear,
       ytdMonthlyBreakdown,
     };
-  }, [records, selectedRODate, roWeekCycle, wedTueWeeksList, calendarWeeksList, monthlyList]);
+  }, [activeScheduleRecords, selectedRODate, roWeekCycle, wedTueWeeksList, calendarWeeksList, monthlyList]);
 
   // Handle inline updates (or upsert if date doesn't exist yet) to a daily record
   const handleUpdateRecord = useCallback(
@@ -582,23 +598,30 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       options?: { immediate?: boolean }
     ) => {
       const current = latestRecordsRef.current;
-      const exists = current.some(r => r.date === dateStr);
+      const existing = current.find(r => r.date === dateStr);
       const now = new Date().toISOString();
-      const updated = exists
-        ? current.map(r => (r.date === dateStr ? { ...r, ...updates, updatedAt: now } : r))
-        : [
-            {
-              date: dateStr,
-              roCount: 0,
-              actualHours: 0,
-              techHours: 0,
-              laborSales: 0,
-              partsSales: 0,
-              ...updates,
-              updatedAt: now
-            },
-            ...current
-          ];
+      const baseRecord: DailySalesRecord = existing
+        ? { ...existing, ...updates, updatedAt: now }
+        : {
+            date: dateStr,
+            roCount: 0,
+            actualHours: 0,
+            techHours: 0,
+            laborSales: 0,
+            partsSales: 0,
+            ...updates,
+            updatedAt: now
+          };
+
+      if (isWeekendIsoDate(dateStr) && !hasDailySalesActivity(baseRecord)) {
+        if (!existing) return;
+        saveRecords(current.filter(r => r.date !== dateStr), options);
+        return;
+      }
+
+      const updated = existing
+        ? current.map(r => (r.date === dateStr ? baseRecord : r))
+        : [baseRecord, ...current];
       saveRecords(updated, options);
     },
     [saveRecords]
@@ -615,6 +638,10 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
   // Handle adding a new date record
   const handleAddDateRecord = () => {
     if (!newDateInput) return;
+    if (isWeekendIsoDate(newDateInput)) {
+      triggerSaveToast('Weekends (Sat/Sun) are excluded from the Daily Sales & RO Entry Sheet (Mon–Fri only).');
+      return;
+    }
     if (records.some(r => r.date === newDateInput)) {
       setSelectedRODate(newDateInput);
       setSelectedMonthFilter('ALL');
@@ -694,9 +721,9 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     triggerSaveToast(`Pulled Time Card hours into Actual Hours for ${updatedCount} day(s).`);
   };
 
-  // Filtered daily records
+  // Filtered daily records (Monday through Friday only)
   const filteredDailyRecords = useMemo(() => {
-    let list = records;
+    let list = weekdayRecords;
     if (selectedMonthFilter !== 'ALL') {
       list = list.filter(r => r.date.startsWith(selectedMonthFilter));
     }
@@ -705,7 +732,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
       list = list.filter(r => r.date.includes(q) || (r.notes && r.notes.toLowerCase().includes(q)));
     }
     return list;
-  }, [records, selectedMonthFilter, searchQuery]);
+  }, [weekdayRecords, selectedMonthFilter, searchQuery]);
 
   // Export to CSV
   const handleExportCSV = () => {
@@ -732,7 +759,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
     lines.push('');
     lines.push(headers.map(h => `"${h}"`).join(','));
 
-    records.forEach(r => {
+    activeScheduleRecords.forEach(r => {
       const c = computeDailyTotals(r);
       const weekInfo = getWedTueWeekPeriodForDate(r.date);
       const row = [
@@ -1399,12 +1426,24 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-black text-slate-700 uppercase tracking-wider">
-                Daily Sales &amp; RO Entry Sheet ({filteredDailyRecords.length} Days)
+                Daily Sales &amp; RO Entry Sheet ({filteredDailyRecords.length} Weekdays • Mon–Fri)
               </span>
               <span className="text-[11px] text-slate-500">
                 Enter # of ROs, Actual Hrs, Flag Hrs, Total Labor &amp; Total Parts • Auto-calculates Efficiency % &amp; Total Parts &amp; Labor
               </span>
             </div>
+
+            {weekendRecordsWithActivity.length > 0 && (
+              <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>Weekend data notice:</strong> Numbers exist on{' '}
+                    {weekendRecordsWithActivity.map(w => `${w.date} (${w.roCount} ROs, ${formatCurrency(w.laborSales + w.partsSales)})`).join(', ')}. Weekends are hidden from this Mon–Fri sheet, though those totals remain in period summaries.
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -1872,7 +1911,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                   }
                   className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-purple-900 focus:ring-2 focus:ring-purple-500 focus:outline-hidden cursor-pointer"
                 >
-                  <option value="DAY">Day ({records.length} days)</option>
+                  <option value="DAY">Day ({weekdayRecords.length} weekdays)</option>
                   <option value="WEEK">
                     Week ({(roWeekCycle === 'WED_TUE' ? wedTueWeeksList : calendarWeeksList).length} weeks)
                   </option>
@@ -1927,7 +1966,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
             </div>
 
             {roViewGrouping === 'DAY' && (() => {
-              const maxDayRO = Math.max(...records.map(r => Math.max(0, Number(r.roCount) || 0)), 1);
+              const maxDayRO = Math.max(...weekdayRecords.map(r => Math.max(0, Number(r.roCount) || 0)), 1);
               return (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
@@ -1943,7 +1982,7 @@ export const DailySalesTrackerBoard: React.FC<DailySalesTrackerBoardProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
-                      {records.map(record => {
+                      {weekdayRecords.map(record => {
                         const computed = computeDailyTotals(record);
                         const weekInfo =
                           roWeekCycle === 'WED_TUE'
